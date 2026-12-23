@@ -1339,7 +1339,13 @@ BOOL gcc_read_client_core_data(wStream* s, rdpMcs* mcs)
 		if (freerdp_settings_get_bool(settings, FreeRDP_TransportDumpReplay))
 			settings->SelectedProtocol = serverSelectedProtocol;
 		else if (settings->SelectedProtocol != serverSelectedProtocol)
-			return FALSE;
+		{
+			/* a local gateway may have done NLA with the client and use TLS here */
+			if (!settings->LocalConnection || (settings->SelectedProtocol != PROTOCOL_SSL) ||
+			    ((serverSelectedProtocol != PROTOCOL_HYBRID) &&
+			     (serverSelectedProtocol != PROTOCOL_HYBRID_EX)))
+				return FALSE;
+		}
 	} while (0);
 
 	if (highColorDepth > 0)

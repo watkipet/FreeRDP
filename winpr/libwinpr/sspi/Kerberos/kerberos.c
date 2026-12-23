@@ -1642,6 +1642,33 @@ static BOOL retrieveSomeTgt(KRB_CREDENTIALS* credentials, const char* target, kr
 			return FALSE;
 	}
 	ret = retrieveTgtForPrincipal(credentials, target_princ, creds);
+
+	/* an Active Directory computer account has the short name: SERVER$, not server.domain.com$ */
+	if (!ret && (target_princ->length == 1))
+	{
+		char name[300] = WINPR_C_ARRAY_INIT;
+		char shortDollar[600] = WINPR_C_ARRAY_INIT;
+		(void)snprintf(name, sizeof(name), "%.*s", (int)target_princ->data[0].length,
+		               target_princ->data[0].data);
+		name[strcspn(name, ".")] = '\0';
+		char realm[256] = WINPR_C_ARRAY_INIT;
+		(void)snprintf(realm, sizeof(realm), "%.*s", (int)target_princ->realm.length,
+		               target_princ->realm.data);
+
+		/* people type it in any case, a keytab has it in one: as typed, lower, upper */
+		for (int i = 0; !ret && (i < 3); i++)
+		{
+			for (char* c = name; i && *c; c++)
+				*c = (char)((i == 1) ? tolower((unsigned char)*c) : toupper((unsigned char)*c));
+			(void)snprintf(shortDollar, sizeof(shortDollar), "%s$@%s", name, realm);
+			krb5_free_principal(credentials->ctx, target_princ);
+			target_princ = nullptr;
+			if (krb_log_exec(krb5_parse_name_flags, credentials->ctx, shortDollar, 0,
+			                 &target_princ))
+				goto out;
+			ret = retrieveTgtForPrincipal(credentials, target_princ, creds);
+		}
+	}
 #endif
 
 out:

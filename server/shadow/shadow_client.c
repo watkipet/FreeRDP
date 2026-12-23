@@ -38,6 +38,14 @@
 #include <freerdp/server/udp.h>
 #endif
 
+#if !defined(_WIN32)
+#include <errno.h>
+#include <poll.h>
+#include <pwd.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
 #include "shadow.h"
 #include "shadow_autodetect.h"
 
@@ -268,6 +276,8 @@ static inline void shadow_client_free_queued_message(void* obj)
 	}
 }
 
+static void shadow_client_forget_gateway_password(rdpShadowClient* client);
+
 static void shadow_client_context_free(freerdp_peer* peer, rdpContext* context)
 {
 	rdpShadowClient* client = (rdpShadowClient*)context;
@@ -281,6 +291,7 @@ static void shadow_client_context_free(freerdp_peer* peer, rdpContext* context)
 	if (server && server->clients)
 		ArrayList_Remove(server->clients, (void*)client);
 
+	shadow_client_forget_gateway_password(client);
 	shadow_client_autodetect_uninit(client);
 	shadow_encoder_free(client->encoder);
 
@@ -638,6 +649,74 @@ static BOOL shadow_client_adjust_monitors(freerdp_peer* peer)
 	                                   client->context.settings);
 }
 
+/* Who is at the other end of a Unix socket: 0 not a Unix socket, 1 the gateway's account,
+ * -1 somebody else */
+WINPR_ATTR_NODISCARD
+static int shadow_client_from_gateway(const freerdp_peer* peer)
+{
+#if !defined(_WIN32)
+	struct sockaddr_storage addr = WINPR_C_ARRAY_INIT;
+	socklen_t length = sizeof(addr);
+	uid_t uid = 0;
+	gid_t gid = 0;
+	if (getsockname(peer->sockfd, (struct sockaddr*)&addr, &length) != 0)
+		return -1;
+	if (addr.ss_family != AF_UNIX)
+		return 0;
+
+	const char* gate = getenv("FREERDP_SHADOW_GATE_UID");
+	char* end = nullptr;
+	const long wanted = gate ? strtol(gate, &end, 10) : -1;
+	if (!gate || (end == gate) || (*end != '\0') || (wanted <= 0))
+		return -1;
+	return ((getpeereid(peer->sockfd, &uid, &gid) == 0) && (uid == (uid_t)wanted)) ? 1 : -1;
+#else
+	WINPR_UNUSED(peer);
+	return 0;
+#endif
+}
+
+/* After NLA a client doesn't send the password again. So the gateway, which got it from the client,
+ * sends it before anything else: a field of this size, padded with zeros. It is checked here like
+ * any other, so neither the gateway nor what it believes about the client can open this screen. */
+#define GATEWAY_PASSWORD_SIZE 256
+
+WINPR_ATTR_NODISCARD
+static char* shadow_client_read_gateway_password(const freerdp_peer* peer)
+{
+	char* password = calloc(1, GATEWAY_PASSWORD_SIZE + 1);
+#if !defined(_WIN32)
+	size_t got = 0;
+	while (password && (got < GATEWAY_PASSWORD_SIZE))
+	{
+		/* it is there at once: the listener waits meanwhile */
+		struct pollfd ready = { .fd = peer->sockfd, .events = POLLIN };
+		if (poll(&ready, 1, 2000) <= 0)
+			break;
+		const ssize_t rc = recv(peer->sockfd, &password[got], GATEWAY_PASSWORD_SIZE - got, 0);
+		if (rc > 0)
+			got += (size_t)rc;
+		else if ((rc == 0) || ((errno != EINTR) && (errno != EAGAIN)))
+			break;
+	}
+	if (got == GATEWAY_PASSWORD_SIZE)
+		return password;
+#endif
+	if (password)
+		memset(password, 0, GATEWAY_PASSWORD_SIZE);
+	free(password);
+	return nullptr;
+}
+
+static void shadow_client_forget_gateway_password(rdpShadowClient* client)
+{
+	WINPR_ASSERT(client);
+	if (client->gatewayPassword)
+		SecureZeroMemory(client->gatewayPassword, GATEWAY_PASSWORD_SIZE);
+	free(client->gatewayPassword);
+	client->gatewayPassword = nullptr;
+}
+
 WINPR_ATTR_NODISCARD
 static BOOL shadow_client_redirect_to_sign_in(freerdp_peer* peer, const char* token)
 {
@@ -714,23 +793,35 @@ static BOOL shadow_client_post_connect(freerdp_peer* peer)
 			return FALSE;
 	}
 
-	if (server->authentication && !(freerdp_settings_get_bool(settings, FreeRDP_NlaSecurity) ||
-	                                freerdp_settings_get_bool(settings, FreeRDP_ExtSecurity)))
+	if (server->authentication &&
+	    !(freerdp_settings_get_bool(settings, FreeRDP_NlaSecurity) ||
+	      freerdp_settings_get_bool(settings, FreeRDP_ExtSecurity)))
 	{
 		/* Behind a gateway that has a sign-in screen: a client that gave no password is sent
 		 * back to it, with a routing token that it knows */
 		const char* token = getenv("FREERDP_SHADOW_ASK_TOKEN");
-		if (token && token[0] && (!Password || !Password[0]))
+		if (token && token[0] && !client->gatewayPassword && (!Password || !Password[0]))
 		{
 			if (!shadow_client_redirect_to_sign_in(peer, token))
 				WLog_WARN(TAG, "failed to send the client to the sign-in screen");
 			return FALSE;
 		}
 
+#if !defined(_WIN32)
+		if (client->gatewayPassword)
+		{
+			const struct passwd* owner = getpwuid(getuid());
+			Username = owner ? owner->pw_name : nullptr;
+			Domain = nullptr;
+			Password = client->gatewayPassword;
+		}
+#endif
+
 		if (subsystem->Authenticate)
 		{
 			authStatus = subsystem->Authenticate(subsystem, client, Username, Domain, Password);
 		}
+		shadow_client_forget_gateway_password(client);
 
 		if (authStatus < 0)
 		{
@@ -4189,16 +4280,37 @@ BOOL shadow_client_accepted(freerdp_listener* listener, freerdp_peer* peer)
 	server = (rdpShadowServer*)listener->info;
 	WINPR_ASSERT(server);
 
+	/* Now, because the peer gives its socket away when the context is made */
+	const int gateway = getenv("FREERDP_SHADOW_GATE_SOCKET") ? shadow_client_from_gateway(peer) : 0;
+	if (gateway < 0)
+	{
+		WLog_WARN(TAG, "refused a connection to the gateway's socket from another account");
+		return FALSE;
+	}
+	char* password = nullptr;
+	if (gateway == 1)
+	{
+		password = shadow_client_read_gateway_password(peer);
+		if (!password)
+			return FALSE;
+	}
+
 	peer->ContextExtra = (void*)server;
 	peer->ContextSize = sizeof(rdpShadowClient);
 	peer->ContextNew = shadow_client_context_new;
 	peer->ContextFree = shadow_client_context_free;
 
 	if (!freerdp_peer_context_new_ex(peer, server->settings))
+	{
+		if (password)
+			SecureZeroMemory(password, GATEWAY_PASSWORD_SIZE);
+		free(password);
 		return FALSE;
+	}
 
 	client = (rdpShadowClient*)peer->context;
 	WINPR_ASSERT(client);
+	client->gatewayPassword = password;
 
 #if defined(WITH_RDPEUDP_SERVER)
 	FreeRDP_UdpPeerCallbacks callbacks = WINPR_C_ARRAY_INIT;

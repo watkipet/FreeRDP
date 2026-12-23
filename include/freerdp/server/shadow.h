@@ -196,6 +196,7 @@ extern "C"
 		 *  (PTR_XFLAGS_BUTTON1, PTR_XFLAGS_BUTTON2)
 		 *  @since version 3.36.0 */
 		BYTE buttonsDown;
+		char* gatewayPassword; /** what the gateway got from the client  @since version 3.36.0 */
 	};
 
 	struct rdp_shadow_server

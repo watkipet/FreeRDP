@@ -40,6 +40,13 @@
 #include <signal.h>
 #endif
 
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 #include "shadow.h"
 #include "shadow_bind.h"
 #include "shadow_cliprdr.h"
@@ -1133,6 +1140,17 @@ int shadow_server_start(rdpShadowServer* server)
 			return -1;
 		}
 	}
+
+#if !defined(_WIN32)
+	/* A second way in, for a gateway that has already checked who the client is. Everybody may
+	 * connect to the socket, but shadow_client_accepted only takes the gateway's account. */
+	const char* gate = getenv("FREERDP_SHADOW_GATE_SOCKET");
+	if (gate && gate[0])
+	{
+		if (!server->listener->OpenLocal(server->listener, gate) || (fchmodat(AT_FDCWD, gate, 0666, AT_SYMLINK_NOFOLLOW) != 0))
+			WLog_ERR(TAG, "can't listen on the gateway's socket %s", gate);
+	}
+#endif
 
 	if (!(server->thread =
 	          CreateThread(nullptr, 0, shadow_server_thread, (void*)server, 0, nullptr)))
