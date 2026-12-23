@@ -39,6 +39,8 @@
 #include <ApplicationServices/ApplicationServices.h>
 
 #ifdef WITH_PAM
+#include <pthread.h>
+#include <strings.h>
 #include <security/pam_appl.h>
 #endif
 
@@ -649,6 +651,41 @@ static int mac_shadow_pam_conv(int num_msg, const struct pam_message** msg,
 	return PAM_SUCCESS;
 }
 
+/* Domains lock an account after some wrong passwords, often 5 in 5 minutes. Stop well before
+ * that, or anybody who can reach the port could lock the user out. */
+#define MAC_SHADOW_LOGIN_ATTEMPTS 2
+#define MAC_SHADOW_LOGIN_WINDOW_MS (330ull * 1000ull)
+
+static pthread_mutex_t mac_shadow_login_lock = PTHREAD_MUTEX_INITIALIZER;
+static UINT64 mac_shadow_login_times[MAC_SHADOW_LOGIN_ATTEMPTS];
+
+/* Counts an attempt before it is made, so that several at once can't slip through */
+WINPR_ATTR_NODISCARD
+static BOOL mac_shadow_login_allowed(void)
+{
+	const UINT64 now = GetTickCount64();
+	BOOL rc = FALSE;
+	pthread_mutex_lock(&mac_shadow_login_lock);
+	for (size_t x = 0; !rc && (x < ARRAYSIZE(mac_shadow_login_times)); x++)
+	{
+		const UINT64 then = mac_shadow_login_times[x];
+		if ((then == 0) || (now - then > MAC_SHADOW_LOGIN_WINDOW_MS))
+		{
+			mac_shadow_login_times[x] = now;
+			rc = TRUE;
+		}
+	}
+	pthread_mutex_unlock(&mac_shadow_login_lock);
+	return rc;
+}
+
+static void mac_shadow_login_succeeded(void)
+{
+	pthread_mutex_lock(&mac_shadow_login_lock);
+	memset(mac_shadow_login_times, 0, sizeof(mac_shadow_login_times));
+	pthread_mutex_unlock(&mac_shadow_login_lock);
+}
+
 /* The screen shared is the one of the user running the server: only that
  * user may log in, with the password of their account (checked by Open
  * Directory, through PAM's "checkpw" service). */
@@ -660,11 +697,23 @@ static int mac_shadow_pam_authenticate(WINPR_ATTR_UNUSED rdpShadowSubsystem* sub
 	if (!user || !password)
 		return -1;
 
+	/* DOMAIN\user and user@domain mean the same account here, in any case */
+	const char* slash = strrchr(user, '\\');
+	const char* name = slash ? slash + 1 : user;
+	const size_t length = strcspn(name, "@");
 	const struct passwd* owner = getpwuid(getuid());
-	if (!owner || !owner->pw_name || (strcmp(owner->pw_name, user) != 0))
+	if (!owner || !owner->pw_name || (strlen(owner->pw_name) != length) ||
+	    (strncasecmp(owner->pw_name, name, length) != 0))
 	{
-		WLog_ERR(TAG, "login as '%s' refused: this screen belongs to '%s'", user,
+		WLog_ERR(TAG, "login refused: this screen belongs to '%s'",
 		         (owner && owner->pw_name) ? owner->pw_name : "?");
+		return -1;
+	}
+	user = owner->pw_name;
+
+	if (!mac_shadow_login_allowed())
+	{
+		WLog_ERR(TAG, "login as '%s' refused: too many attempts, try again in 5 minutes", user);
 		return -1;
 	}
 
@@ -688,6 +737,9 @@ static int mac_shadow_pam_authenticate(WINPR_ATTR_UNUSED rdpShadowSubsystem* sub
 
 	if (status != PAM_SUCCESS)
 		WLog_ERR(TAG, "login as '%s' failed: %s", user, pam_strerror(handle, status));
+
+	else
+		mac_shadow_login_succeeded();
 
 	pam_end(handle, status);
 	return (status == PAM_SUCCESS) ? 1 : -1;
