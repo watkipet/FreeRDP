@@ -983,8 +983,8 @@ static void mac_shadow_cursor_send_position(macShadowSubsystem* mac)
 	    (where.x - mac->bounds.origin.x) * (CGFloat)mac->width / mac->bounds.size.width;
 	const CGFloat y =
 	    (where.y - mac->bounds.origin.y) * (CGFloat)mac->height / mac->bounds.size.height;
-	const UINT32 xPos = (UINT32)MIN(MAX(x, 0.0), (CGFloat)mac->width - 1.0);
-	const UINT32 yPos = (UINT32)MIN(MAX(y, 0.0), (CGFloat)mac->height - 1.0);
+	const UINT32 xPos = (UINT32)lround(MIN(MAX(x, 0.0), (CGFloat)mac->width - 1.0));
+	const UINT32 yPos = (UINT32)lround(MIN(MAX(y, 0.0), (CGFloat)mac->height - 1.0));
 	if ((xPos == mac->common.pointerX) && (yPos == mac->common.pointerY))
 		return;
 
@@ -1943,6 +1943,7 @@ static rdpShadowSubsystem* mac_shadow_subsystem_new(void)
 	mac->common.SynchronizeEvent = mac_shadow_input_synchronize_event;
 	mac->common.KeyboardEvent = mac_shadow_input_keyboard_event;
 	mac->common.UnicodeKeyboardEvent = mac_shadow_input_unicode_keyboard_event;
+	mac->pointerSeen = CGPointMake(-1.0, -1.0);
 	mac->common.MouseEvent = mac_shadow_input_mouse_event;
 	mac->common.ExtendedMouseEvent = mac_shadow_input_extended_mouse_event;
 	mac->common.ClientConnect = mac_shadow_client_connect;
