@@ -1419,12 +1419,104 @@ static BOOL mac_shadow_mode_set(CGDirectDisplayID display, CGDisplayModeRef mode
 }
 
 static void mac_shadow_shape_follow(macShadowSubsystem* mac, BOOL* lost);
+static void mac_shadow_displays_changed(macShadowSubsystem* mac, BOOL* lost);
+
+/* This display in this mode becomes the only desktop: the others mirror it. Both in one transaction,
+ * or it takes the size of the one that was the desktop before. For this process only, as above. */
+static BOOL mac_shadow_display_set(CGDirectDisplayID display, CGDisplayModeRef mode,
+                                   const CGDirectDisplayID* all, UINT32 count)
+{
+	CGDisplayConfigRef config = nullptr;
+	if (CGBeginDisplayConfiguration(&config) != kCGErrorSuccess)
+		return FALSE;
+
+	CGError error = CGConfigureDisplayMirrorOfDisplay(config, display, kCGNullDirectDisplay);
+	if (error == kCGErrorSuccess)
+		error = CGConfigureDisplayWithDisplayMode(config, display, mode, nullptr);
+	for (UINT32 x = 0; (x < count) && (error == kCGErrorSuccess); x++)
+	{
+		if (all[x] != display)
+			error = CGConfigureDisplayMirrorOfDisplay(config, all[x], display);
+	}
+	if (error != kCGErrorSuccess)
+	{
+		(void)CGCancelDisplayConfiguration(config);
+		return FALSE;
+	}
+	return CGCompleteDisplayConfiguration(config, kCGConfigureForAppOnly) == kCGErrorSuccess;
+}
+
+/* Subsystem thread: a session in the background can have several displays, copies of those that the
+ * Mac had when the session was created (rdp-screens adds some for that). Nobody can see more than
+ * one, so the one with the best mode for a client of width x height becomes the only desktop.
+ * @return FALSE when there is only one display, or it failed */
+static BOOL mac_shadow_display_follow(macShadowSubsystem* mac, UINT32 width, UINT32 height,
+                                      BOOL* lost)
+{
+	WINPR_ASSERT(mac);
+	CGDirectDisplayID all[MAC_SHADOW_MAX_DISPLAYS] = WINPR_C_ARRAY_INIT;
+	uint32_t count = 0;
+	uint32_t active = 0;
+	if ((CGGetOnlineDisplayList(ARRAYSIZE(all), all, &count) != kCGErrorSuccess) || (count < 2) ||
+	    (CGGetActiveDisplayList(0, nullptr, &active) != kCGErrorSuccess))
+		return FALSE;
+
+	/* the display shared now stays, unless another one is better */
+	CGDirectDisplayID display = mac->display;
+	CGDisplayModeRef current = CGDisplayCopyDisplayMode(display);
+	CGDisplayModeRef best = mac_shadow_mode_for(display, width, height, current);
+	const double refresh = current ? CGDisplayModeGetRefreshRate(current) : 0.0;
+	for (uint32_t x = 0; x < count; x++)
+	{
+		CGDisplayModeRef mode =
+		    (all[x] == mac->display) ? nullptr : mac_shadow_mode_for(all[x], width, height, current);
+		if (mode && mac_shadow_mode_better(mode, best, width, height, refresh))
+		{
+			CGDisplayModeRef old = best;
+			best = mode;
+			mode = old;
+			display = all[x];
+		}
+		if (mode)
+			CGDisplayModeRelease(mode);
+	}
+
+	BOOL done = FALSE;
+	if (best && (active == 1) && (display == mac->display) && mac_shadow_mode_equal(best, current))
+		done = TRUE;
+	/* the session can have come to the screen since the caller looked */
+	else if (best && !mac_capture_on_console())
+	{
+		done = mac_shadow_display_set(display, best, all, count);
+		if (done)
+		{
+			WLog_INFO(TAG,
+			          "display %" PRIu32 " of %" PRIu32 ": %zux%zu%s for a %" PRIu32 "x%" PRIu32
+			          " client",
+			          display, count, CGDisplayModeGetWidth(best), CGDisplayModeGetHeight(best),
+			          mac_shadow_mode_hidpi(best) ? " HiDPI" : "", width, height);
+			mac->display = display;
+			mac->displaysChecked = GetTickCount64();
+			mac_shadow_displays_changed(mac, lost);
+		}
+		else
+			WLog_WARN(TAG, "cannot make display %" PRIu32 " the desktop", display);
+	}
+	if (best)
+		CGDisplayModeRelease(best);
+	if (current)
+		CGDisplayModeRelease(current);
+	return done;
+}
 
 /* Subsystem thread: the display shared takes the mode that suits a client of
  * width x height, and the surface and the clients its size */
 static void mac_shadow_mode_follow(macShadowSubsystem* mac, UINT32 width, UINT32 height, BOOL* lost)
 {
 	WINPR_ASSERT(mac);
+
+	if (mac->resizeBackground && mac_shadow_display_follow(mac, width, height, lost))
+		return;
 
 	const CGDirectDisplayID display = mac->display;
 	CGDisplayModeRef current = CGDisplayCopyDisplayMode(display);
@@ -1819,6 +1911,11 @@ static DWORD WINAPI mac_shadow_subsystem_thread(LPVOID arg)
 		                mac->lostEvent };
 	BOOL lost = FALSE;
 	UINT64 restart = 0;
+
+	/* one desktop from the start: windows opened before the first client must not be on another */
+	if (mac->resizeBackground && mac->resize && (mac->common.numMonitors > 1) &&
+	    !mac_capture_on_console())
+		(void)mac_shadow_display_follow(mac, mac->displayWidth, mac->displayHeight, &lost);
 
 	while (1)
 	{
@@ -2310,16 +2407,15 @@ static int mac_shadow_subsystem_start(rdpShadowSubsystem* subsystem)
 	if (!mac)
 		return -1;
 
+	/* before the thread, which may replace the stream at once */
+	if (!mac_capture_start(mac->capture))
+		return -1;
+
 	(void)ResetEvent(mac->stopEvent);
 	mac->thread = CreateThread(nullptr, 0, mac_shadow_subsystem_thread, mac, 0, nullptr);
 	if (!mac->thread)
 	{
 		WLog_ERR(TAG, "Failed to create thread");
-		return -1;
-	}
-
-	if (!mac_capture_start(mac->capture))
-	{
 		(void)mac_shadow_subsystem_stop(subsystem);
 		return -1;
 	}
