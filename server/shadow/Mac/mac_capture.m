@@ -286,6 +286,15 @@ static SCDisplay *mac_capture_find_display(CGDirectDisplayID displayID)
 	return nil;
 }
 
+/* Whether the session of this process is the one on the screen of the Mac. With fast
+ * user switching the others go on in the background. */
+static BOOL mac_capture_on_console(void)
+{
+	NSDictionary *session = CFBridgingRelease(CGSessionCopyCurrentDictionary());
+	NSNumber *onConsole = session[(__bridge NSString *)kCGSessionOnConsoleKey];
+	return !onConsole || onConsole.boolValue;
+}
+
 macCapture *mac_capture_new(const macCaptureConfig *config)
 {
 	WINPR_ASSERT(config);
@@ -318,7 +327,15 @@ macCapture *mac_capture_new(const macCaptureConfig *config)
 		 * ScreenCaptureKit enough buffers to go on */
 		streamConfig.queueDepth = 5;
 
-		if (config->audio)
+		/* a session in the background has no sound device: ScreenCaptureKit waits for
+		 * one for ever, and the stream never reports that it started */
+		if (capture->config.audio && !mac_capture_on_console())
+		{
+			WLog_WARN(TAG, "this session is not the one on the screen of the Mac: no sound");
+			capture->config.audio = FALSE;
+		}
+
+		if (capture->config.audio)
 		{
 			if (@available(macOS 13.0, *))
 			{
