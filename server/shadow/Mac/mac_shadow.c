@@ -511,6 +511,8 @@ static BOOL mac_shadow_mouse_button(macShadowSubsystem* mac, CGMouseButton butto
 		mac->lastClickPoint = point;
 		mac->buttonsDown |= (1u << button);
 	}
+	else if (!(mac->buttonsDown & (1u << button)))
+		return TRUE; /* its press was ignored, beside the display */
 	else
 		mac->buttonsDown &= ~(1u << button);
 
@@ -664,38 +666,51 @@ static int mac_shadow_pam_conv(int num_msg, const struct pam_message** msg,
 	return PAM_SUCCESS;
 }
 
-/* Domains lock an account after some wrong passwords, often 5 in 5 minutes. Stop well before
- * that, or anybody who can reach the port could lock the user out. */
+/* Domains lock an account after some wrong passwords, often 5, and forget them only when none came
+ * for a while, often 5 minutes. So a slow series counts too: after the attempts here, allow no
+ * other until it has been quiet for much longer than that. A gateway may have its own 2 attempts beside
+ * these: with 5 attempts less than 5 minutes apart, 3 of them would be within 20 minutes on one side.
+ *
+ * Logins through a gateway that did NLA count separately: the client has already proved to the
+ * domain that it knows the password, so a stranger can't use those up and keep the owner out. */
 #define MAC_SHADOW_LOGIN_ATTEMPTS 2
-#define MAC_SHADOW_LOGIN_WINDOW_MS (330ull * 1000ull)
+#define MAC_SHADOW_LOGIN_QUIET_MS (1260ull * 1000ull)
+#define MAC_SHADOW_LOGIN_QUIET_NLA_MS (330ull * 1000ull)
+
+typedef struct
+{
+	UINT32 count;
+	UINT64 last;
+} MAC_SHADOW_LOGINS;
 
 static pthread_mutex_t mac_shadow_login_lock = PTHREAD_MUTEX_INITIALIZER;
-static UINT64 mac_shadow_login_times[MAC_SHADOW_LOGIN_ATTEMPTS];
+static MAC_SHADOW_LOGINS mac_shadow_logins[2]; /* without and with NLA */
 
 /* Counts an attempt before it is made, so that several at once can't slip through */
 WINPR_ATTR_NODISCARD
-static BOOL mac_shadow_login_allowed(void)
+static BOOL mac_shadow_login_allowed(BOOL nla)
 {
 	const UINT64 now = GetTickCount64();
-	BOOL rc = FALSE;
+	const UINT64 quiet = nla ? MAC_SHADOW_LOGIN_QUIET_NLA_MS : MAC_SHADOW_LOGIN_QUIET_MS;
+	MAC_SHADOW_LOGINS* logins = &mac_shadow_logins[nla ? 1 : 0];
+
 	pthread_mutex_lock(&mac_shadow_login_lock);
-	for (size_t x = 0; !rc && (x < ARRAYSIZE(mac_shadow_login_times)); x++)
+	if (now - logins->last > quiet)
+		logins->count = 0;
+	const BOOL rc = (logins->count < MAC_SHADOW_LOGIN_ATTEMPTS);
+	if (rc)
 	{
-		const UINT64 then = mac_shadow_login_times[x];
-		if ((then == 0) || (now - then > MAC_SHADOW_LOGIN_WINDOW_MS))
-		{
-			mac_shadow_login_times[x] = now;
-			rc = TRUE;
-		}
+		logins->count++;
+		logins->last = now;
 	}
 	pthread_mutex_unlock(&mac_shadow_login_lock);
 	return rc;
 }
 
-static void mac_shadow_login_succeeded(void)
+static void mac_shadow_login_succeeded(BOOL nla)
 {
 	pthread_mutex_lock(&mac_shadow_login_lock);
-	memset(mac_shadow_login_times, 0, sizeof(mac_shadow_login_times));
+	mac_shadow_logins[nla ? 1 : 0].count = 0;
 	pthread_mutex_unlock(&mac_shadow_login_lock);
 }
 
@@ -704,7 +719,7 @@ static void mac_shadow_login_succeeded(void)
  * Directory, through PAM's "checkpw" service). */
 WINPR_ATTR_NODISCARD
 static int mac_shadow_pam_authenticate(WINPR_ATTR_UNUSED rdpShadowSubsystem* subsystem,
-                                       WINPR_ATTR_UNUSED rdpShadowClient* client, const char* user,
+                                       rdpShadowClient* client, const char* user,
                                        WINPR_ATTR_UNUSED const char* domain, const char* password)
 {
 	if (!user || !password)
@@ -724,9 +739,11 @@ static int mac_shadow_pam_authenticate(WINPR_ATTR_UNUSED rdpShadowSubsystem* sub
 	}
 	user = owner->pw_name;
 
-	if (!mac_shadow_login_allowed())
+	const BOOL nla = client && client->gatewayPassword;
+	if (!mac_shadow_login_allowed(nla))
 	{
-		WLog_ERR(TAG, "login as '%s' refused: too many attempts, try again in 5 minutes", user);
+		WLog_ERR(TAG, "login as '%s' refused: too many attempts, try again in %d minutes", user,
+		         nla ? 6 : 21);
 		return -1;
 	}
 
@@ -752,7 +769,7 @@ static int mac_shadow_pam_authenticate(WINPR_ATTR_UNUSED rdpShadowSubsystem* sub
 		WLog_ERR(TAG, "login as '%s' failed: %s", user, pam_strerror(handle, status));
 
 	else
-		mac_shadow_login_succeeded();
+		mac_shadow_login_succeeded(nla);
 
 	pam_end(handle, status);
 	return (status == PAM_SUCCESS) ? 1 : -1;
@@ -1568,6 +1585,9 @@ static void mac_shadow_resize_surface(macShadowSubsystem* mac)
 	rdpShadowSurface* surface = server->surface;
 	EnterCriticalSection(&surface->lock);
 	memset(surface->data, 0, 1ull * surface->scanline * surface->height);
+	/* also the margins: the frames never touch them */
+	const RECTANGLE_16 all = { 0, 0, (UINT16)surface->width, (UINT16)surface->height };
+	(void)region16_union_rect(&surface->invalidRegion, &surface->invalidRegion, &all);
 	LeaveCriticalSection(&surface->lock);
 }
 
