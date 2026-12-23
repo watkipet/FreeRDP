@@ -438,17 +438,22 @@ void mac_capture_stop(macCapture *capture)
 {
 	if (!capture || !capture->stream || !capture->running)
 		return;
-	if (capture->output.stopped)
+	if (!capture->output.stopped)
 	{
-		capture->running = FALSE;
-		return;
+		SCStream *stream = capture->stream;
+		(void)mac_capture_wait("stopping the screen capture", ^(void (^done)(NSError *)) {
+			[stream stopCaptureWithCompletionHandler:done];
+		});
 	}
-
-	SCStream *stream = capture->stream;
-	(void)mac_capture_wait("stopping the screen capture", ^(void (^done)(NSError *)) {
-		[stream stopCaptureWithCompletionHandler:done];
-	});
 	capture->running = FALSE;
+
+	/* what is still queued comes now, not after the caller has thrown the last frame away */
+	if (capture->videoQueue)
+		dispatch_sync(capture->videoQueue, ^{
+		});
+	if (capture->audioQueue)
+		dispatch_sync(capture->audioQueue, ^{
+		});
 }
 
 void mac_capture_free(macCapture *capture)

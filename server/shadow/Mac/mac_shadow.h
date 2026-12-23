@@ -41,6 +41,14 @@ typedef struct mac_shadow_subsystem macShadowSubsystem;
 
 #define MAC_SHADOW_MAX_DISPLAYS 16
 
+/* a client that may interact, and the size it asked for last */
+typedef struct
+{
+	rdpShadowClient *client;
+	UINT32 width;
+	UINT32 height;
+} macShadowInteractive;
+
 struct mac_shadow_subsystem
 {
 	rdpShadowSubsystem common;
@@ -120,6 +128,8 @@ struct mac_shadow_subsystem
 	IOPMAssertionID awake;
 	UINT64 pointerInput;
 	CGPoint pointerSent; /* where the last move of a client put the pointer */
+	UINT32 pointerSentX; /* and what that client said, in pixels of the surface */
+	UINT32 pointerSentY;
 	CGPoint pointerSeen; /* where the last look found the pointer */
 	BOOL cursorResend;
 	BOOL cursorBackground; /* this session is not the one on the screen */
@@ -135,11 +145,13 @@ struct mac_shadow_subsystem
 	 * the last interactive client leaves) and the mode set for a client */
 	BOOL resize;
 	BOOL resizeBackground; /* only while the session is not the one on the screen */
+	BOOL onConsole;        /* it was, at the last look */
+	UINT64 consoleNext;
 	/* the picture has the size of the client: the one below, 0 before the first client */
 	BOOL follow;
 	UINT32 shapeWidth;
 	UINT32 shapeHeight;
-	wArrayList *interactive;
+	wArrayList *interactive; /* macShadowInteractive, oldest first */
 	rdpShadowClient *sizeClient;
 	CGDirectDisplayID originalDisplay;
 	CGDisplayModeRef originalMode;

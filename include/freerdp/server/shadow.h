@@ -197,6 +197,9 @@ extern "C"
 		 *  @since version 3.36.0 */
 		BYTE buttonsDown;
 		char* gatewayPassword; /** what the gateway got from the client  @since version 3.36.0 */
+		/* of the primary monitor of a client with several, 0 otherwise */
+		UINT32 primaryWidth;  /** @since version 3.36.0 */
+		UINT32 primaryHeight; /** @since version 3.36.0 */
 	};
 
 	struct rdp_shadow_server

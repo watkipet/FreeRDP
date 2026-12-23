@@ -648,6 +648,20 @@ static BOOL shadow_client_adjust_monitors(freerdp_peer* peer)
 	WINPR_ASSERT(client->server);
 	WINPR_ASSERT(client->server->surface);
 
+	/* the list is about to be replaced with the server's: keep what the client's own primary is */
+	const rdpSettings* settings = client->context.settings;
+	const UINT32 count = freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount);
+	for (UINT32 x = 0; (count > 1) && (x < count); x++)
+	{
+		const rdpMonitor* monitor =
+		    freerdp_settings_get_pointer_array(settings, FreeRDP_MonitorDefArray, x);
+		if (monitor && monitor->is_primary && (monitor->width > 0) && (monitor->height > 0))
+		{
+			client->primaryWidth = (UINT32)monitor->width;
+			client->primaryHeight = (UINT32)monitor->height;
+		}
+	}
+
 	const rdpShadowSurface* surface = client->server->surface;
 	return shadow_monitor_layout_apply(client->server->settings, surface->width, surface->height,
 	                                   client->context.settings);

@@ -85,8 +85,8 @@
 /* the sizes a client can ask for, as Display Control has them */
 #define MAC_SHADOW_SIZE_MIN 200
 #define MAC_SHADOW_SIZE_MAX 8192
-/* FREERDP_SHADOW_MAC_POINTS=1: a Retina display is shared at its size in points, which
- * takes a quarter of the pixels, instead of at its full size in pixels */
+/* FREERDP_SHADOW_MAC_POINTS=1: a Retina display counts with its size in points instead of in pixels
+ * when a mode is chosen, and before the first client gives the desktop its size */
 #define MAC_SHADOW_POINTS_ENV "FREERDP_SHADOW_MAC_POINTS"
 /* how long a client that connects waits for the display to take its size, so that
  * it starts with that size instead of being resized right after */
@@ -391,8 +391,14 @@ static CGPoint mac_shadow_point(const macShadowSubsystem* mac, UINT16 x, UINT16 
 	 * click a fraction of a pixel away counts as being elsewhere, and in a session that is not on
 	 * the screen it then goes to the upper left corner (mac_shadow_pointer_arrive). */
 	const double grid = (mac->displayScale > 0.0) ? mac->displayScale : 1.0;
-	return CGPointMake(mac->bounds.origin.x + floor(inX * scaleX * grid) / grid,
-	                   mac->bounds.origin.y + floor(inY * scaleY * grid) / grid);
+	double atX = floor(inX * scaleX * grid) / grid;
+	double atY = floor(inY * scaleY * grid) / grid;
+	/* the edges stay edges, for the Dock and the hot corners */
+	if (inX >= (CGFloat)mac->width - 1.0)
+		atX = mac->bounds.size.width - 1.0 / grid;
+	if (inY >= (CGFloat)mac->height - 1.0)
+		atY = mac->bounds.size.height - 1.0 / grid;
+	return CGPointMake(mac->bounds.origin.x + atX, mac->bounds.origin.y + atY);
 }
 
 static BOOL mac_shadow_in_margins(const macShadowSubsystem* mac, UINT16 x, UINT16 y)
@@ -583,6 +589,8 @@ static BOOL mac_shadow_input_mouse_event(rdpShadowSubsystem* subsystem, rdpShado
 
 	if (flags & PTR_FLAGS_MOVE)
 	{
+		mac->pointerSentX = x;
+		mac->pointerSentY = y;
 		if (!mac_shadow_mouse_move(mac, point))
 			return FALSE;
 	}
@@ -590,6 +598,8 @@ static BOOL mac_shadow_input_mouse_event(rdpShadowSubsystem* subsystem, rdpShado
 	const BOOL down = (flags & PTR_FLAGS_DOWN) ? TRUE : FALSE;
 	if (down && mac_shadow_in_margins(mac, x, y))
 		return TRUE; /* a click beside the display is meant for nothing on it */
+	mac->pointerSentX = x;
+	mac->pointerSentY = y;
 	if (flags & PTR_FLAGS_BUTTON1)
 		return mac_shadow_mouse_button(mac, kCGMouseButtonLeft, down, point);
 	if (flags & PTR_FLAGS_BUTTON2)
@@ -614,6 +624,8 @@ static BOOL mac_shadow_input_extended_mouse_event(rdpShadowSubsystem* subsystem,
 
 	if (flags & PTR_FLAGS_MOVE)
 	{
+		mac->pointerSentX = x;
+		mac->pointerSentY = y;
 		if (!mac_shadow_mouse_move(mac, point))
 			return FALSE;
 	}
@@ -622,6 +634,8 @@ static BOOL mac_shadow_input_extended_mouse_event(rdpShadowSubsystem* subsystem,
 	const BOOL down = (flags & PTR_XFLAGS_DOWN) ? TRUE : FALSE;
 	if (down && mac_shadow_in_margins(mac, x, y))
 		return TRUE;
+	mac->pointerSentX = x;
+	mac->pointerSentY = y;
 	if (flags & PTR_XFLAGS_BUTTON1)
 		return mac_shadow_mouse_button(mac, (CGMouseButton)3, down, point);
 	if (flags & PTR_XFLAGS_BUTTON2)
@@ -1008,6 +1022,11 @@ static void mac_shadow_send_frame(macShadowSubsystem* mac)
 			         CVPixelBufferGetWidth(frame), CVPixelBufferGetHeight(frame),
 			         (UINT32)surface->width, (UINT32)surface->height);
 		mac->sizeWarned = TRUE;
+		/* what changed still has to be sent */
+		EnterCriticalSection(&mac->frameLock);
+		const RECTANGLE_16* rest = region16_extents(&region);
+		(void)region16_union_rect(&mac->pending, &mac->pending, rest);
+		LeaveCriticalSection(&mac->frameLock);
 		goto out;
 	}
 
@@ -1156,8 +1175,15 @@ static void mac_shadow_cursor_send_position(macShadowSubsystem* mac)
 	    (where.x - mac->bounds.origin.x) * (CGFloat)mac->width / mac->bounds.size.width;
 	const CGFloat y =
 	    (where.y - mac->bounds.origin.y) * (CGFloat)mac->height / mac->bounds.size.height;
-	const UINT32 xPos = (UINT32)lround(MIN(MAX(x, 0.0), (CGFloat)mac->width - 1.0)) + mac->marginX;
-	const UINT32 yPos = (UINT32)lround(MIN(MAX(y, 0.0), (CGFloat)mac->height - 1.0)) + mac->marginY;
+	UINT32 xPos = (UINT32)lround(MIN(MAX(x, 0.0), (CGFloat)mac->width - 1.0)) + mac->marginX;
+	UINT32 yPos = (UINT32)lround(MIN(MAX(y, 0.0), (CGFloat)mac->height - 1.0)) + mac->marginY;
+	/* where a client put it: exactly what that client said, as scaling there and back can be a pixel
+	 * off, and its pointer would jump */
+	if ((fabs(where.x - mac->pointerSent.x) < 1.0) && (fabs(where.y - mac->pointerSent.y) < 1.0))
+	{
+		xPos = mac->pointerSentX;
+		yPos = mac->pointerSentY;
+	}
 	if ((xPos == mac->common.pointerX) && (yPos == mac->common.pointerY))
 		return;
 
@@ -1417,8 +1443,10 @@ static void mac_shadow_mode_follow(macShadowSubsystem* mac, UINT32 width, UINT32
 		goto out;
 	}
 
-	/* the display's own mode is the one it had before the first client changed it */
-	if (mac->originalMode && (mac->originalDisplay != display))
+	/* the display's own mode is the one it had before the first client changed it, or the one
+	 * that someone else has set since */
+	if (mac->originalMode &&
+	    ((mac->originalDisplay != display) || !mac_shadow_mode_equal(current, mac->clientMode)))
 	{
 		CGDisplayModeRelease(mac->originalMode);
 		mac->originalMode = nullptr;
@@ -1429,6 +1457,9 @@ static void mac_shadow_mode_follow(macShadowSubsystem* mac, UINT32 width, UINT32
 		mac->originalDisplay = display;
 	}
 
+	/* the session can have come to the screen since the caller looked */
+	if (mac->resizeBackground && mac_capture_on_console())
+		goto out;
 	if (!mac_shadow_mode_set(display, mode))
 	{
 		WLog_WARN(
@@ -1521,9 +1552,15 @@ static void mac_shadow_subsystem_process_message(macShadowSubsystem* mac, wMessa
 			break;
 
 		case MAC_SHADOW_MSG_RESTORE_MODE:
-			if (!mac->resizeBackground || mac_capture_on_console())
+		{
+			/* a client that connected meanwhile has its own size */
+			EnterCriticalSection(&mac->clientLock);
+			const BOOL nobody = (ArrayList_Count(mac->interactive) == 0);
+			LeaveCriticalSection(&mac->clientLock);
+			if (nobody && (!mac->resizeBackground || mac_capture_on_console()))
 				mac_shadow_mode_restore(mac, lost);
-			break;
+		}
+		break;
 
 		default:
 			WLog_ERR(TAG, "Unknown message id: %" PRIu32 "", message->id);
@@ -1592,8 +1629,8 @@ static void mac_shadow_fit(macShadowSubsystem* mac)
 	mac->surfaceWidth = fromWidth;
 	mac->surfaceHeight = fromHeight;
 
-	if (mac->follow && (subsystem->numMonitors == 1) && (mac->shapeWidth > 0) &&
-	    (mac->shapeHeight > 0) && (fromWidth > 0) && (fromHeight > 0))
+	if (mac->follow && (mac->shapeWidth > 0) && (mac->shapeHeight > 0) && (fromWidth > 0) &&
+	    (fromHeight > 0))
 	{
 		mac->surfaceWidth = MIN(MAX(mac->shapeWidth, MAC_SHADOW_SIZE_MIN), MAC_SHADOW_SIZE_MAX);
 		mac->surfaceHeight = MIN(MAX(mac->shapeHeight, MAC_SHADOW_SIZE_MIN), MAC_SHADOW_SIZE_MAX);
@@ -1754,6 +1791,26 @@ static void mac_shadow_check_displays(macShadowSubsystem* mac, UINT64 now, BOOL*
 	mac_shadow_displays_changed(mac, lost);
 }
 
+/* FREERDP_SHADOW_MAC_RESIZE=background: when the session comes to the screen of the Mac, the display
+ * gets its own mode again; when it leaves it with clients connected, the mode for their size */
+static void mac_shadow_console_follow(macShadowSubsystem* mac, UINT64 now, BOOL* lost)
+{
+	WINPR_ASSERT(mac);
+	if (!mac->resizeBackground || (now < mac->consoleNext))
+		return;
+	mac->consoleNext = now + MAC_SHADOW_CONSOLE_MS;
+
+	const BOOL onConsole = mac_capture_on_console();
+	if (onConsole)
+		mac_shadow_mode_restore(mac, lost);
+	else if (mac->onConsole && mac->resize && (mac->shapeWidth > 0) && mac_shadow_has_clients(mac))
+	{
+		mac_shadow_mode_follow(mac, mac->shapeWidth, mac->shapeHeight, lost);
+		mac_shadow_shape_follow(mac, lost);
+	}
+	mac->onConsole = onConsole;
+}
+
 static DWORD WINAPI mac_shadow_subsystem_thread(LPVOID arg)
 {
 	macShadowSubsystem* mac = (macShadowSubsystem*)arg;
@@ -1796,6 +1853,7 @@ static DWORD WINAPI mac_shadow_subsystem_thread(LPVOID arg)
 			}
 		}
 
+		mac_shadow_console_follow(mac, now, &lost);
 		mac_shadow_check_displays(mac, now, &lost);
 		mac_shadow_cursor_hide(mac, now, clients);
 		if (clients)
@@ -2046,6 +2104,26 @@ static LONG mac_shadow_request_size(macShadowSubsystem* mac, UINT32 width, UINT3
 	return request;
 }
 
+/* Remembers the size an interactive client wants; @return whether it is the one that decides */
+static BOOL mac_shadow_client_size(macShadowSubsystem* mac, rdpShadowClient* client, UINT32 width,
+                                   UINT32 height)
+{
+	WINPR_ASSERT(mac);
+	EnterCriticalSection(&mac->clientLock);
+	for (size_t x = 0; x < ArrayList_Count(mac->interactive); x++)
+	{
+		macShadowInteractive* entry = ArrayList_GetItem(mac->interactive, x);
+		if (entry->client == client)
+		{
+			entry->width = width;
+			entry->height = height;
+		}
+	}
+	const BOOL decides = (mac->sizeClient == client);
+	LeaveCriticalSection(&mac->clientLock);
+	return decides;
+}
+
 /* The display takes the size the client connects with, before the client is
  * activated, so that it does not get a desktop of the old size first; on a timeout
  * it is resized once the display has switched */
@@ -2060,6 +2138,11 @@ static void mac_shadow_follow_client(macShadowSubsystem* mac, rdpShadowClient* c
 
 	/* A client that wants to use all its monitors gets one: it shows that on its primary one */
 	const UINT32 count = freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount);
+	if ((client->primaryWidth > 0) && (client->primaryHeight > 0))
+	{
+		width = client->primaryWidth;
+		height = client->primaryHeight;
+	}
 	for (UINT32 x = 0; (count > 1) && (x < count); x++)
 	{
 		const rdpMonitor* monitor =
@@ -2073,6 +2156,7 @@ static void mac_shadow_follow_client(macShadowSubsystem* mac, rdpShadowClient* c
 	WLog_INFO(TAG, "a client connects with %" PRIu32 "x%" PRIu32 ", %" PRIu32 " monitor(s)", width,
 	          height, count);
 
+	mac_shadow_client_size(mac, client, width, height);
 	const LONG request = mac_shadow_request_size(mac, width, height);
 	if (request == 0)
 		return;
@@ -2093,11 +2177,7 @@ static BOOL mac_shadow_client_resize(rdpShadowSubsystem* subsystem, rdpShadowCli
 	macShadowSubsystem* mac = (macShadowSubsystem*)subsystem;
 	WINPR_ASSERT(mac);
 
-	EnterCriticalSection(&mac->clientLock);
-	const BOOL decides = (mac->sizeClient == client);
-	LeaveCriticalSection(&mac->clientLock);
-
-	if (!decides)
+	if (!mac_shadow_client_size(mac, client, width, height))
 	{
 		WLog_DBG(TAG, "%" PRIu32 "x%" PRIu32 " asked by a client that does not decide the size",
 		         width, height);
@@ -2106,6 +2186,14 @@ static BOOL mac_shadow_client_resize(rdpShadowSubsystem* subsystem, rdpShadowCli
 
 	WLog_INFO(TAG, "the client asks for %" PRIu32 "x%" PRIu32, width, height);
 	return mac_shadow_request_size(mac, width, height) != 0;
+}
+
+static void mac_shadow_wake(void)
+{
+	IOPMAssertionID activity = kIOPMNullAssertionID;
+	if (IOPMAssertionDeclareUserActivity(CFSTR("FreeRDP shadow server: a client connected"),
+	                                     kIOPMUserActiveRemote, &activity) == kIOReturnSuccess)
+		(void)IOPMAssertionRelease(activity);
 }
 
 /* A connected client keeps the display awake: when it turns off there is
@@ -2121,13 +2209,20 @@ static BOOL mac_shadow_client_connect(rdpShadowSubsystem* subsystem, rdpShadowCl
 	 * leaves, and the disconnect must undo exactly what is done here */
 	if (mac->follow && client->mayInteract)
 	{
+		/* a display that sleeps can't be captured at the new size: wake it first */
+		mac_shadow_wake();
 		BOOL counted = FALSE;
 		EnterCriticalSection(&mac->clientLock);
-		if (ArrayList_Append(mac->interactive, client))
+		macShadowInteractive* entry = calloc(1, sizeof(macShadowInteractive));
+		if (entry)
+			entry->client = client;
+		if (entry && ArrayList_Append(mac->interactive, entry))
 		{
 			mac->sizeClient = client;
 			counted = TRUE;
 		}
+		else
+			free(entry);
 		LeaveCriticalSection(&mac->clientLock);
 
 		if (counted)
@@ -2139,11 +2234,7 @@ static BOOL mac_shadow_client_connect(rdpShadowSubsystem* subsystem, rdpShadowCl
 	EnterCriticalSection(&mac->clientLock);
 	if (mac->clients++ == 0)
 	{
-		IOPMAssertionID activity = kIOPMNullAssertionID;
-		if (IOPMAssertionDeclareUserActivity(CFSTR("FreeRDP shadow server: a client connected"),
-		                                     kIOPMUserActiveRemote, &activity) == kIOReturnSuccess)
-			(void)IOPMAssertionRelease(activity);
-
+		mac_shadow_wake();
 		if (IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep,
 		                                kIOPMAssertionLevelOn,
 		                                CFSTR("FreeRDP shadow server: clients are connected"),
@@ -2165,6 +2256,8 @@ static void mac_shadow_client_disconnect(rdpShadowSubsystem* subsystem, rdpShado
 	WINPR_ASSERT(client);
 
 	BOOL restore = FALSE;
+	UINT32 nextWidth = 0;
+	UINT32 nextHeight = 0;
 	EnterCriticalSection(&mac->clientLock);
 	if ((mac->clients > 0) && (--mac->clients == 0) && (mac->awake != kIOPMNullAssertionID))
 	{
@@ -2176,16 +2269,34 @@ static void mac_shadow_client_disconnect(rdpShadowSubsystem* subsystem, rdpShado
 		/* the size stays with the clients still there; the last one gives the display
 		 * its own mode back. Whether this one was counted is not told by
 		 * client->mayInteract: it can have been changed since it connected. */
-		if (mac->sizeClient == client)
-			mac->sizeClient = nullptr;
-		if (ArrayList_Contains(mac->interactive, client))
+		for (size_t x = ArrayList_Count(mac->interactive); x-- > 0;)
 		{
-			(void)ArrayList_Remove(mac->interactive, client);
+			macShadowInteractive* entry = ArrayList_GetItem(mac->interactive, x);
+			if (entry->client != client)
+				continue;
+			(void)ArrayList_RemoveAt(mac->interactive, x);
+			free(entry);
 			restore = (ArrayList_Count(mac->interactive) == 0);
+		}
+		if (mac->sizeClient == client)
+		{
+			/* the newest one still there gets the size it wants */
+			mac->sizeClient = nullptr;
+			const size_t left = ArrayList_Count(mac->interactive);
+			const macShadowInteractive* next =
+			    (left > 0) ? ArrayList_GetItem(mac->interactive, left - 1) : nullptr;
+			if (next)
+			{
+				mac->sizeClient = next->client;
+				nextWidth = next->width;
+				nextHeight = next->height;
+			}
 		}
 	}
 	LeaveCriticalSection(&mac->clientLock);
 
+	if ((nextWidth > 0) && (nextHeight > 0))
+		(void)mac_shadow_request_size(mac, nextWidth, nextHeight);
 	if (restore && !MessageQueue_Post(mac->common.MsgPipe->In, nullptr, MAC_SHADOW_MSG_RESTORE_MODE,
 	                                  nullptr, nullptr))
 		WLog_WARN(TAG, "cannot ask for the display's own mode");
