@@ -2251,8 +2251,8 @@ static BOOL shadow_client_gfx_is_progressive(const rdpShadowClient* client)
 	return freerdp_settings_get_bool(settings, FreeRDP_GfxProgressive);
 }
 
-/* What scrolled is moved on the client, and of the rest only the tiles that differ from what it
- * shows are encoded: one frame, or none if it shows everything already. */
+/* What scrolled or was dragged is moved on the client, and of the rest only the tiles that differ
+ * from what it shows are encoded: one frame, or none if it shows everything already. */
 WINPR_ATTR_NODISCARD
 static BOOL shadow_client_send_surface_changes(rdpShadowClient* client, const BYTE* pSrcData,
                                                UINT32 nSrcStep, UINT32 SrcFormat, UINT32 width,
@@ -3014,13 +3014,22 @@ static BOOL shadow_client_send_surface_update(rdpShadowClient* client, SHADOW_GF
 					shadow_move_context_invalidate(client->encoder->gfxMoves);
 			}
 
-			if (!server->shareSubRect && shadow_client_gfx_is_progressive(client))
+			/* A display that was resized has another size than the client's surface until the
+			 * client is told; the whole screen goes again then. */
+			const BOOL sameSize =
+			    (surface->width == freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth)) &&
+			    (surface->height == freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight));
+			if (!server->shareSubRect && sameSize && shadow_client_gfx_is_progressive(client))
 			{
 				ret = shadow_client_send_surface_changes(client, pSrcData, nSrcStep, SrcFormat,
 				                                         surface->width, surface->height,
 				                                         &invalidRegion);
 				goto out;
 			}
+
+			/* this goes to the client without a plan */
+			if (client->encoder && client->encoder->gfxMoves)
+				shadow_move_context_invalidate(client->encoder->gfxMoves);
 
 			WINPR_ASSERT(nWidth >= 0);
 			WINPR_ASSERT(nWidth <= UINT16_MAX);

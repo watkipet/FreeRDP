@@ -1,6 +1,6 @@
 /**
  * FreeRDP: A Remote Desktop Protocol Implementation
- * Shadow server: scrolled blocks and changed tiles
+ * Shadow server: moved blocks and changed tiles
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -28,8 +28,8 @@ extern "C"
 {
 #endif
 
-	/* What a client shows, as one hash for each row of 64 pixels: enough to find what it has
-	 * already, in place or scrolled up or down, without a copy of the picture. */
+	/* What a client shows: a hash for each row of 64 pixels, to find what it has already, in place
+	 * or scrolled up or down, and the picture, to find what moved in any direction. */
 	typedef struct shadow_move_context SHADOW_MOVE_CONTEXT;
 
 	/* The client copies src to dest, of the same size, within its surface */
@@ -43,7 +43,7 @@ extern "C"
 
 	void shadow_move_context_free(SHADOW_MOVE_CONTEXT* context);
 
-	/* A client of which nothing is known: everything is sent to it */
+	/* A client of which nothing is known: the first plan sends everything, whatever the damage */
 	WINPR_ATTR_MALLOC(shadow_move_context_free, 1)
 	WINPR_ATTR_NODISCARD
 	SHADOW_MOVE_CONTEXT* shadow_move_context_new(UINT32 width, UINT32 height);
@@ -52,7 +52,7 @@ extern "C"
 	BOOL shadow_move_context_matches(const SHADOW_MOVE_CONTEXT* context, UINT32 width,
 	                                 UINT32 height);
 
-	/* Forget what the client shows */
+	/* Forget what the client shows: the next plan sends everything, whatever the damage */
 	void shadow_move_context_invalidate(SHADOW_MOVE_CONTEXT* context);
 
 	/* How to bring the client up to date, when only damage changed since the last call: the moves,

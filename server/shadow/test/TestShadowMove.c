@@ -1,5 +1,5 @@
-/* Scrolled blocks and changed tiles (shadow_move.c): a client that does the moves and takes the
- * tiles shows the picture of the server exactly, and a scrolled block costs little more than what
+/* Moved blocks and changed tiles (shadow_move.c): a client that does the moves and takes the
+ * tiles shows the picture of the server exactly, and a moved block costs little more than what
  * came into view. */
 
 #include <stdio.h>
@@ -151,6 +151,14 @@ out:
 	return rc;
 }
 
+static void put(Screen* screen, const UINT32* picture, UINT32 left, UINT32 top, UINT32 width,
+                UINT32 height)
+{
+	for (UINT32 y = 0; y < height; y++)
+		memcpy(&screen->server[(size_t)(top + y) * screen->step + left],
+		       &picture[(size_t)y * width], width * sizeof(UINT32));
+}
+
 static BOOL expect(BOOL ok, const Screen* screen, const char* what)
 {
 	if (!ok)
@@ -198,7 +206,7 @@ static BOOL test_steps(void)
 	shadow_move_context_invalidate(screen.context);
 	memset(screen.client, 0, (size_t)screen.step * screen.height * sizeof(UINT32));
 	scroll(&screen, page.left, page.top, page.right, page.bottom, -40);
-	if (!update(&screen, &all, "forgotten") ||
+	if (!update(&screen, &dot, "forgotten") ||
 	    !expect((screen.moves == 0) && (screen.sent == (size_t)1300 * 1000), &screen, "forgotten"))
 		goto out;
 	rc = TRUE;
@@ -206,6 +214,75 @@ static BOOL test_steps(void)
 out:
 	screen_free(&screen);
 	return rc;
+}
+
+/* A window dragged over a background, with a frame that changes, as a shadow does */
+static BOOL test_drag(void)
+{
+	Screen screen;
+	BOOL rc = FALSE;
+	const UINT32 width = 700;
+	const UINT32 height = 500;
+	const RECTANGLE_16 all = { .left = 0, .top = 0, .right = 1500, .bottom = 1100 };
+	const size_t area = (size_t)all.right * all.bottom;
+	UINT32* back = calloc(area, sizeof(UINT32));
+	UINT32* window = calloc((size_t)width * height, sizeof(UINT32));
+
+	if (!screen_init(&screen, all.right, all.bottom) || !back || !window)
+		goto out;
+	for (size_t index = 0; index < area; index++)
+		back[index] = next_random();
+	for (UINT32 y = 0; y < height; y++)
+	{
+		for (UINT32 x = 0; x < width; x++)
+			window[(size_t)y * width + x] = ((y % 18) < 11) ? (next_random() >> 16) % 4 : 0xFFFFFFu;
+	}
+
+	INT32 x = 300;
+	INT32 y = 200;
+	put(&screen, back, 0, 0, all.right, all.bottom);
+	put(&screen, window, (UINT32)x, (UINT32)y, width, height);
+	if (!update(&screen, &all, "window"))
+		goto out;
+
+	const INT32 steps[][2] = { { 3, 0 }, { -7, 5 }, { 64, -32 }, { 90, 61 },   { -201, -90 },
+		                       { 1, 1 }, { 0, 40 }, { -33, -1 }, { 500, 300 }, { -500, -7 } };
+	for (size_t index = 0; index < ARRAYSIZE(steps); index++)
+	{
+		x += steps[index][0];
+		y += steps[index][1];
+		put(&screen, back, 0, 0, all.right, all.bottom);
+		for (INT32 row = y - 6; row < y + (INT32)height + 6; row++)
+		{
+			for (INT32 column = x - 6; column < x + (INT32)width + 6; column++)
+				screen.server[(size_t)row * screen.step + (size_t)column] ^= 0x40404;
+		}
+		put(&screen, window, (UINT32)x, (UINT32)y, width, height);
+
+		/* what was uncovered and a ring of tiles around the window */
+		const size_t dx = (size_t)abs(steps[index][0]);
+		const size_t dy = (size_t)abs(steps[index][1]);
+		const size_t uncovered = MIN(dx * height + dy * width, (size_t)width * height);
+		const size_t ring = (size_t)2 * 2 * 64 * (width + height + 256);
+		if (!update(&screen, &all, "drag") ||
+		    !expect((screen.moves > 0) && (screen.sent < uncovered + ring), &screen, "drag"))
+			goto out;
+	}
+	rc = TRUE;
+
+out:
+	free(back);
+	free(window);
+	screen_free(&screen);
+	return rc;
+}
+
+static void add_damage(RECTANGLE_16* damage, UINT32 left, UINT32 top, UINT32 right, UINT32 bottom)
+{
+	damage->left = WINPR_ASSERTING_INT_CAST(UINT16, MIN(damage->left, left));
+	damage->top = WINPR_ASSERTING_INT_CAST(UINT16, MIN(damage->top, top));
+	damage->right = WINPR_ASSERTING_INT_CAST(UINT16, MAX(damage->right, right));
+	damage->bottom = WINPR_ASSERTING_INT_CAST(UINT16, MAX(damage->bottom, bottom));
 }
 
 /* Anything, many times over: the client is never wrong */
@@ -225,6 +302,7 @@ static BOOL test_random(UINT32 width, UINT32 height, UINT32 rounds)
 	for (UINT32 round = 0; round < rounds; round++)
 	{
 		const UINT32 changes = 1 + next_random() % 3;
+		RECTANGLE_16 damage = { .left = all.right, .top = all.bottom, .right = 0, .bottom = 0 };
 		for (UINT32 change = 0; change < changes; change++)
 		{
 			const UINT32 left = next_random() % (width - 1);
@@ -232,7 +310,25 @@ static BOOL test_random(UINT32 width, UINT32 height, UINT32 rounds)
 			const UINT32 right = left + 1 + next_random() % (width - left);
 			const UINT32 bottom = top + 1 + next_random() % (height - top);
 			const UINT32 rows = MIN(bottom, height) - top;
-			if ((rows > 2) && (next_random() % 4))
+			const UINT32 kind = next_random() % 6;
+			if ((kind < 2) && (rows > 2))
+			{
+				/* any part of the screen, copied to any place */
+				const UINT32 columns = MIN(right, width) - left;
+				UINT32* part = calloc((size_t)columns * rows, sizeof(UINT32));
+				if (!part)
+					goto out;
+				for (UINT32 y = 0; y < rows; y++)
+					memcpy(&part[(size_t)y * columns],
+					       &screen.server[(size_t)(top + y) * screen.step + left],
+					       columns * sizeof(UINT32));
+				const UINT32 x = next_random() % (width - columns + 1);
+				const UINT32 y = next_random() % (height - rows + 1);
+				put(&screen, part, x, y, columns, rows);
+				free(part);
+				add_damage(&damage, x, y, x + columns, y + rows);
+			}
+			else if ((rows > 2) && (kind < 5))
 			{
 				const INT32 by = (INT32)(1 + next_random() % (rows - 1));
 				scroll(&screen, left, top, MIN(right, width), top + rows,
@@ -240,8 +336,9 @@ static BOOL test_random(UINT32 width, UINT32 height, UINT32 rounds)
 			}
 			else
 				fill(&screen, left, top, MIN(right, width), top + rows);
+			add_damage(&damage, left, top, MIN(right, width), top + rows);
 		}
-		if (!update(&screen, &all, "random"))
+		if (!update(&screen, &damage, "random"))
 		{
 			(void)fprintf(stderr, "%" PRIu32 "x%" PRIu32 ", round %" PRIu32 "\n", width, height,
 			              round);
@@ -267,7 +364,9 @@ int TestShadowMove(int argc, char* argv[])
 		return -1;
 	if (!test_steps())
 		return -2;
-	if (!test_random(1000, 700, 200) || !test_random(64, 300, 200) || !test_random(131, 65, 200) ||
+	if (!test_drag())
+		return -4;
+	if (!test_random(1000, 700, 400) || !test_random(64, 300, 200) || !test_random(131, 65, 200) ||
 	    !test_random(2, 2, 20))
 		return -3;
 	return 0;
