@@ -31,6 +31,7 @@
 #include <winpr/interlocked.h>
 
 #include <freerdp/log.h>
+#include <freerdp/redirection.h>
 #include <freerdp/utils/gfx.h>
 #include <freerdp/channels/drdynvc.h>
 #if defined(WITH_RDPEUDP_SERVER)
@@ -638,6 +639,24 @@ static BOOL shadow_client_adjust_monitors(freerdp_peer* peer)
 }
 
 WINPR_ATTR_NODISCARD
+static BOOL shadow_client_redirect_to_sign_in(freerdp_peer* peer, const char* token)
+{
+	rdpRedirection* redirection = redirection_new();
+	if (!redirection)
+		return FALSE;
+
+	UINT32 invalid = 0;
+	const BOOL rc = redirection_set_flags(redirection, LB_LOAD_BALANCE_INFO) &&
+	                redirection_set_session_id(redirection, 0) &&
+	                redirection_set_byte_option(redirection, LB_LOAD_BALANCE_INFO,
+	                                            (const BYTE*)token, strlen(token)) &&
+	                redirection_settings_are_valid(redirection, &invalid) &&
+	                peer->SendServerRedirection(peer, redirection);
+	redirection_free(redirection);
+	return rc;
+}
+
+WINPR_ATTR_NODISCARD
 static BOOL shadow_client_post_connect(freerdp_peer* peer)
 {
 	int authStatus = 0;
@@ -698,6 +717,16 @@ static BOOL shadow_client_post_connect(freerdp_peer* peer)
 	if (server->authentication && !(freerdp_settings_get_bool(settings, FreeRDP_NlaSecurity) ||
 	                                freerdp_settings_get_bool(settings, FreeRDP_ExtSecurity)))
 	{
+		/* Behind a gateway that has a sign-in screen: a client that gave no password is sent
+		 * back to it, with a routing token that it knows */
+		const char* token = getenv("FREERDP_SHADOW_ASK_TOKEN");
+		if (token && token[0] && (!Password || !Password[0]))
+		{
+			if (!shadow_client_redirect_to_sign_in(peer, token))
+				WLog_WARN(TAG, "failed to send the client to the sign-in screen");
+			return FALSE;
+		}
+
 		if (subsystem->Authenticate)
 		{
 			authStatus = subsystem->Authenticate(subsystem, client, Username, Domain, Password);
