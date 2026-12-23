@@ -373,11 +373,20 @@ static BOOL mac_shadow_input_unicode_keyboard_event(rdpShadowSubsystem* subsyste
 
 static CGPoint mac_shadow_point(const macShadowSubsystem* mac, UINT16 x, UINT16 y)
 {
+	/* the margins belong to the nearest edge of the display */
+	const CGFloat inX = MIN(MAX((CGFloat)x - mac->marginX, 0.0), (CGFloat)mac->width - 1.0);
+	const CGFloat inY = MIN(MAX((CGFloat)y - mac->marginY, 0.0), (CGFloat)mac->height - 1.0);
 	const CGFloat scaleX = mac->bounds.size.width / (CGFloat)mac->width;
 	const CGFloat scaleY = mac->bounds.size.height / (CGFloat)mac->height;
 
-	return CGPointMake(mac->bounds.origin.x + (CGFloat)x * scaleX,
-	                   mac->bounds.origin.y + (CGFloat)y * scaleY);
+	return CGPointMake(mac->bounds.origin.x + inX * scaleX,
+	                   mac->bounds.origin.y + inY * scaleY);
+}
+
+static BOOL mac_shadow_in_margins(const macShadowSubsystem* mac, UINT16 x, UINT16 y)
+{
+	return (x < mac->marginX) || (x >= mac->marginX + mac->width) || (y < mac->marginY) ||
+	       (y >= mac->marginY + mac->height);
 }
 
 static BOOL mac_shadow_mouse_event(macShadowSubsystem* mac, CGEventType type, CGPoint point,
@@ -565,6 +574,8 @@ static BOOL mac_shadow_input_mouse_event(rdpShadowSubsystem* subsystem, rdpShado
 	}
 
 	const BOOL down = (flags & PTR_FLAGS_DOWN) ? TRUE : FALSE;
+	if (down && mac_shadow_in_margins(mac, x, y))
+		return TRUE; /* a click beside the display is meant for nothing on it */
 	if (flags & PTR_FLAGS_BUTTON1)
 		return mac_shadow_mouse_button(mac, kCGMouseButtonLeft, down, point);
 	if (flags & PTR_FLAGS_BUTTON2)
@@ -595,6 +606,8 @@ static BOOL mac_shadow_input_extended_mouse_event(rdpShadowSubsystem* subsystem,
 
 	/* X1 and X2 are the fourth and fifth buttons, 3 and 4 counted from 0 */
 	const BOOL down = (flags & PTR_XFLAGS_DOWN) ? TRUE : FALSE;
+	if (down && mac_shadow_in_margins(mac, x, y))
+		return TRUE;
 	if (flags & PTR_XFLAGS_BUTTON1)
 		return mac_shadow_mouse_button(mac, (CGMouseButton)3, down, point);
 	if (flags & PTR_XFLAGS_BUTTON2)
@@ -947,8 +960,10 @@ static void mac_shadow_send_frame(macShadowSubsystem* mac)
 	if (!frame)
 		goto out;
 
-	if ((CVPixelBufferGetWidth(frame) != surface->width) ||
-	    (CVPixelBufferGetHeight(frame) != surface->height))
+	const UINT32 marginX = mac->marginX;
+	const UINT32 marginY = mac->marginY;
+	if ((CVPixelBufferGetWidth(frame) + 2ull * marginX != surface->width) ||
+	    (CVPixelBufferGetHeight(frame) + 2ull * marginY != surface->height))
 	{
 		/* the display mode changed: the frames fit again once the surface has followed it */
 		if (!mac->sizeWarned)
@@ -960,8 +975,8 @@ static void mac_shadow_send_frame(macShadowSubsystem* mac)
 	}
 
 	{
-		const RECTANGLE_16 surfaceRect = { 0, 0, (UINT16)surface->width, (UINT16)surface->height };
-		(void)region16_intersect_rect(&region, &region, &surfaceRect);
+		const RECTANGLE_16 frameRect = { 0, 0, (UINT16)mac->width, (UINT16)mac->height };
+		(void)region16_intersect_rect(&region, &region, &frameRect);
 	}
 
 	if (region16_is_empty(&region))
@@ -980,11 +995,15 @@ static void mac_shadow_send_frame(macShadowSubsystem* mac)
 		for (UINT32 x = 0; x < count; x++)
 		{
 			const RECTANGLE_16* rect = &rects[x];
+			const RECTANGLE_16 to = { .left = (UINT16)(rect->left + marginX),
+				                      .top = (UINT16)(rect->top + marginY),
+				                      .right = (UINT16)(rect->right + marginX),
+				                      .bottom = (UINT16)(rect->bottom + marginY) };
 			(void)freerdp_image_copy_no_overlap(
-			    surface->data, surface->format, surface->scanline, rect->left, rect->top,
+			    surface->data, surface->format, surface->scanline, to.left, to.top,
 			    rect->right - rect->left, rect->bottom - rect->top, data, PIXEL_FORMAT_BGRX32,
 			    (UINT32)stride, rect->left, rect->top, nullptr, FREERDP_FLIP_NONE);
-			(void)region16_union_rect(&surface->invalidRegion, &surface->invalidRegion, rect);
+			(void)region16_union_rect(&surface->invalidRegion, &surface->invalidRegion, &to);
 		}
 		LeaveCriticalSection(&surface->lock);
 	}
@@ -1100,8 +1119,8 @@ static void mac_shadow_cursor_send_position(macShadowSubsystem* mac)
 	    (where.x - mac->bounds.origin.x) * (CGFloat)mac->width / mac->bounds.size.width;
 	const CGFloat y =
 	    (where.y - mac->bounds.origin.y) * (CGFloat)mac->height / mac->bounds.size.height;
-	const UINT32 xPos = (UINT32)lround(MIN(MAX(x, 0.0), (CGFloat)mac->width - 1.0));
-	const UINT32 yPos = (UINT32)lround(MIN(MAX(y, 0.0), (CGFloat)mac->height - 1.0));
+	const UINT32 xPos = (UINT32)lround(MIN(MAX(x, 0.0), (CGFloat)mac->width - 1.0)) + mac->marginX;
+	const UINT32 yPos = (UINT32)lround(MIN(MAX(y, 0.0), (CGFloat)mac->height - 1.0)) + mac->marginY;
 	if ((xPos == mac->common.pointerX) && (yPos == mac->common.pointerY))
 		return;
 
@@ -1323,6 +1342,8 @@ static BOOL mac_shadow_mode_set(CGDirectDisplayID display, CGDisplayModeRef mode
 	return CGCompleteDisplayConfiguration(config, kCGConfigureForAppOnly) == kCGErrorSuccess;
 }
 
+static void mac_shadow_shape_follow(macShadowSubsystem* mac, UINT32 width, UINT32 height);
+
 /* Subsystem thread: the display shared takes the mode that suits a client of
  * width x height, and the surface and the clients its size */
 static void mac_shadow_mode_follow(macShadowSubsystem* mac, UINT32 width, UINT32 height, BOOL* lost)
@@ -1440,8 +1461,11 @@ static void mac_shadow_subsystem_process_message(macShadowSubsystem* mac, wMessa
 			break;
 
 		case MAC_SHADOW_MSG_CLIENT_SIZE:
-			mac_shadow_mode_follow(mac, (UINT32)(size_t)message->wParam,
-			                       (UINT32)(size_t)message->lParam, lost);
+			if (mac->resize)
+				mac_shadow_mode_follow(mac, (UINT32)(size_t)message->wParam,
+				                       (UINT32)(size_t)message->lParam, lost);
+			mac_shadow_shape_follow(mac, (UINT32)(size_t)message->wParam,
+			                        (UINT32)(size_t)message->lParam);
 			(void)InterlockedExchange(&mac->sizeHandled, (LONG)(size_t)message->context);
 			break;
 
@@ -1501,6 +1525,72 @@ static void mac_shadow_set_virtual_screen(rdpShadowSubsystem* subsystem, UINT32 
 	virtualScreen->flags = 1;
 }
 
+/* Subsystem thread: the margins for the display shared and the shape of the client. The monitor
+ * that the surface is made for includes them. */
+static void mac_shadow_set_margins(macShadowSubsystem* mac)
+{
+	WINPR_ASSERT(mac);
+	const UINT64 max = 8192; /* what clients take as a desktop */
+	rdpShadowSubsystem* subsystem = &mac->common;
+	UINT64 x = 0;
+	UINT64 y = 0;
+
+	if (mac->follow && (subsystem->numMonitors == 1) && (mac->shapeWidth > 0) &&
+	    (mac->shapeHeight > 0))
+	{
+		const UINT64 wide = MIN(max, 1ull * mac->height * mac->shapeWidth / mac->shapeHeight);
+		const UINT64 high = MIN(max, 1ull * mac->width * mac->shapeHeight / mac->shapeWidth);
+		/* a difference that nobody sees isn't worth a margin */
+		if (wide > mac->width + mac->width / 100)
+			x = (wide - mac->width) / 2;
+		else if (high > mac->height + mac->height / 100)
+			y = (high - mac->height) / 2;
+	}
+	mac->marginX = (UINT32)x;
+	mac->marginY = (UINT32)y;
+
+	MONITOR_DEF* monitor = &subsystem->monitors[subsystem->selectedMonitor];
+	monitor->right = monitor->left + (INT32)(mac->width + 2 * mac->marginX) - 1;
+	monitor->bottom = monitor->top + (INT32)(mac->height + 2 * mac->marginY) - 1;
+	mac_shadow_set_virtual_screen(subsystem, subsystem->numMonitors);
+}
+
+/* Subsystem thread: gives the surface its size, all black until the next frame */
+static void mac_shadow_resize_surface(macShadowSubsystem* mac)
+{
+	WINPR_ASSERT(mac);
+	rdpShadowServer* server = mac->common.server;
+	WINPR_ASSERT(server);
+
+	if (!shadow_screen_resize(server->screen))
+		WLog_ERR(TAG, "the surface could not take the new size");
+
+	rdpShadowSurface* surface = server->surface;
+	EnterCriticalSection(&surface->lock);
+	memset(surface->data, 0, 1ull * surface->scanline * surface->height);
+	LeaveCriticalSection(&surface->lock);
+}
+
+/* Subsystem thread: the client whose size counts has a window or screen of width x height */
+static void mac_shadow_shape_follow(macShadowSubsystem* mac, UINT32 width, UINT32 height)
+{
+	WINPR_ASSERT(mac);
+	const UINT32 oldX = mac->marginX;
+	const UINT32 oldY = mac->marginY;
+
+	mac->shapeWidth = width;
+	mac->shapeHeight = height;
+	mac_shadow_set_margins(mac);
+	if ((mac->marginX == oldX) && (mac->marginY == oldY))
+		return;
+
+	WLog_INFO(TAG, "margins of %" PRIu32 " and %" PRIu32 " pixels for a %" PRIu32 "x%" PRIu32 " client",
+	          mac->marginX, mac->marginY, width, height);
+	mac->sizeWarned = FALSE;
+	mac_shadow_resize_surface(mac);
+	mac_shadow_refresh(mac);
+}
+
 /* The displays changed: the surface takes the new size of the display shared,
  * the clients get a desktop resize from the server, and the capture starts
  * again at the new size. */
@@ -1542,7 +1632,6 @@ static void mac_shadow_displays_changed(macShadowSubsystem* mac, BOOL* lost)
 	memcpy(subsystem->monitors, monitors, sizeof(MONITOR_DEF) * count);
 	subsystem->numMonitors = count;
 	subsystem->selectedMonitor = selected;
-	mac_shadow_set_virtual_screen(subsystem, count);
 	mac->display = ids[selected];
 	mac->bounds = bounds[selected];
 	mac->pixelScale = scales[selected];
@@ -1551,6 +1640,7 @@ static void mac_shadow_displays_changed(macShadowSubsystem* mac, BOOL* lost)
 	mac->config.display = mac->display;
 	mac->config.width = width;
 	mac->config.height = height;
+	mac_shadow_set_margins(mac);
 
 	/* a frame of the old size is no use any more */
 	EnterCriticalSection(&mac->frameLock);
@@ -1561,8 +1651,7 @@ static void mac_shadow_displays_changed(macShadowSubsystem* mac, BOOL* lost)
 	LeaveCriticalSection(&mac->frameLock);
 	mac->sizeWarned = FALSE;
 
-	if (!shadow_screen_resize(subsystem->server->screen))
-		WLog_ERR(TAG, "the surface could not take the new size");
+	mac_shadow_resize_surface(mac);
 
 	/* tried again every second if this fails */
 	*lost = !mac_shadow_capture_restart(mac);
@@ -1766,9 +1855,12 @@ static int mac_shadow_subsystem_init(rdpShadowSubsystem* subsystem)
 			          MAC_SHADOW_RESIZE_ENV);
 			mac->resize = FALSE;
 		}
+		mac->follow = subsystem->server && !subsystem->server->shareSubRect;
 		if (mac->resize)
 		{
-			/* a client can also ask for another size later (Display Control) */
+			/* a client can also ask for another size later (Display Control). Without the
+			 * resize that is ignored: Microsoft's client stops scaling the picture to its
+			 * window when the desktop changes to another size than the one it asked for */
 			subsystem->ClientResize = mac_shadow_client_resize;
 			WLog_INFO(TAG, "the display takes the size of the client, and its own again when "
 			               "the last one has left");
@@ -1939,7 +2031,7 @@ static BOOL mac_shadow_client_connect(rdpShadowSubsystem* subsystem, rdpShadowCl
 
 	/* the client is remembered, not only counted: mayInteract can change until it
 	 * leaves, and the disconnect must undo exactly what is done here */
-	if (mac->resize && client->mayInteract)
+	if (mac->follow && client->mayInteract)
 	{
 		BOOL counted = FALSE;
 		EnterCriticalSection(&mac->clientLock);
@@ -1991,7 +2083,7 @@ static void mac_shadow_client_disconnect(rdpShadowSubsystem* subsystem, rdpShado
 		(void)IOPMAssertionRelease(mac->awake);
 		mac->awake = kIOPMNullAssertionID;
 	}
-	if (mac->resize)
+	if (mac->follow)
 	{
 		/* the size stays with the clients still there; the last one gives the display
 		 * its own mode back. Whether this one was counted is not told by

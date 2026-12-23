@@ -123,6 +123,15 @@ struct mac_shadow_subsystem
 	 * Only on the subsystem thread: the mode the display had before (set again when
 	 * the last interactive client leaves) and the mode set for a client */
 	BOOL resize;
+	/* The desktop of the clients has the shape of the window or screen of that client, with the display
+	 * in the middle and black margins, so that a client that scales it to its window doesn't
+	 * distort it. The margins are to the left (and right) and above (and below), in pixels of the
+	 * surface, and change only on the subsystem thread. */
+	BOOL follow;
+	UINT32 shapeWidth;
+	UINT32 shapeHeight;
+	UINT32 marginX;
+	UINT32 marginY;
 	wArrayList *interactive;
 	rdpShadowClient *sizeClient;
 	CGDirectDisplayID originalDisplay;
