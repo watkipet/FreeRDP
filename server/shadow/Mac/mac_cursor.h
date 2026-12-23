@@ -22,7 +22,7 @@
 #include <winpr/wtypes.h>
 
 /* The system cursor as AppKit has it: a C interface, so that the rest of the
- * subsystem stays plain C. Sizes and the hot spot are in points. */
+ * subsystem stays plain C. Sizes and the hot spot are in pixels of the image. */
 typedef struct
 {
 	UINT32 width;

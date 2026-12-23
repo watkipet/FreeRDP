@@ -59,7 +59,7 @@
  * what the server sees by a round trip, and would jump back */
 #define MAC_SHADOW_CURSOR_MS 30
 #define MAC_SHADOW_CURSOR_QUIET_MS 500
-/* the largest cursor sent, in points */
+/* the largest cursor sent, in pixels of the surface */
 #define MAC_SHADOW_CURSOR_MAX 96
 /* how often to read the Accessibility pointer size again */
 #define MAC_SHADOW_CURSOR_SCALE_MS 1000
@@ -70,6 +70,9 @@
  * one of its own modes, and goes back to its mode when the last interactive client
  * has left. Off by default: it changes what is on the screen of the Mac itself. */
 #define MAC_SHADOW_RESIZE_ENV "FREERDP_SHADOW_MAC_RESIZE"
+/* FREERDP_SHADOW_MAC_POINTS=1: a Retina display is shared at its size in points, which
+ * takes a quarter of the pixels, instead of at its full size in pixels */
+#define MAC_SHADOW_POINTS_ENV "FREERDP_SHADOW_MAC_POINTS"
 /* how long a client that connects waits for the display to take its size, so that
  * it starts with that size instead of being resized right after */
 #define MAC_SHADOW_RESIZE_WAIT_MS 3000
@@ -152,11 +155,45 @@ static CGEventFlags mac_shadow_modifier_flag(CGKeyCode keycode)
 	}
 }
 
-/* The active displays, with their monitor rectangles moved so that the
- * leftmost and topmost one start at 0 (the shadow surface cannot start
- * below 0); bounds are left in global display coordinates. */
+/* on unless unset, empty or "0" */
+static BOOL mac_shadow_env_enabled(const char* name)
+{
+	// NOLINTNEXTLINE(concurrency-mt-unsafe)
+	const char* value = getenv(name);
+	return value && (value[0] != '\0') && (strcmp(value, "0") != 0);
+}
+
+/* The size a display has when it is shared in this mode */
+static void mac_shadow_mode_size(CGDisplayModeRef mode, size_t* width, size_t* height)
+{
+	const BOOL points = mac_shadow_env_enabled(MAC_SHADOW_POINTS_ENV);
+	*width = points ? CGDisplayModeGetWidth(mode) : CGDisplayModeGetPixelWidth(mode);
+	*height = points ? CGDisplayModeGetHeight(mode) : CGDisplayModeGetPixelHeight(mode);
+}
+
+/* How many pixels of the surface a point of the display takes, 0 when the display
+ * has no mode now. A ratio, as the bounds of a rotated display are rotated and its
+ * mode may not be. */
+static double mac_shadow_pixel_scale(CGDirectDisplayID display)
+{
+	CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display);
+	if (!mode)
+		return 0.0;
+
+	size_t width = 0;
+	size_t height = 0;
+	mac_shadow_mode_size(mode, &width, &height);
+	const size_t points = CGDisplayModeGetWidth(mode);
+	CGDisplayModeRelease(mode);
+	return ((points > 0) && (width > 0)) ? (double)width / (double)points : 0.0;
+}
+
+/* The active displays, with their monitor rectangles in pixels and moved so that
+ * the leftmost and topmost one start at 0 (the shadow surface cannot start
+ * below 0); bounds are left in global display coordinates (points). scales are the
+ * pixels per point of each. */
 static UINT32 mac_shadow_list_displays(MONITOR_DEF* monitors, CGDirectDisplayID* ids,
-                                       CGRect* bounds, UINT32 maxMonitors)
+                                       CGRect* bounds, double* scales, UINT32 maxMonitors)
 {
 	CGDirectDisplayID active[MAC_SHADOW_MAX_DISPLAYS] = WINPR_C_ARRAY_INIT;
 	uint32_t count = 0;
@@ -167,12 +204,18 @@ static UINT32 mac_shadow_list_displays(MONITOR_DEF* monitors, CGDirectDisplayID*
 	count = MIN(count, maxMonitors);
 	CGFloat minX = 0;
 	CGFloat minY = 0;
+	double pixelScales[MAC_SHADOW_MAX_DISPLAYS] = WINPR_C_ARRAY_INIT;
+	double maxScale = 1.0;
 
 	for (uint32_t x = 0; x < count; x++)
 	{
 		const CGRect rect = CGDisplayBounds(active[x]);
 		minX = MIN(minX, rect.origin.x);
 		minY = MIN(minY, rect.origin.y);
+
+		const double scale = mac_shadow_pixel_scale(active[x]);
+		pixelScales[x] = (scale > 0.0) ? scale : 1.0;
+		maxScale = MAX(maxScale, pixelScales[x]);
 	}
 
 	const CGDirectDisplayID mainDisplay = CGMainDisplayID();
@@ -180,16 +223,20 @@ static UINT32 mac_shadow_list_displays(MONITOR_DEF* monitors, CGDirectDisplayID*
 	{
 		const CGRect rect = CGDisplayBounds(active[x]);
 		MONITOR_DEF* monitor = &monitors[x];
-		monitor->left = (INT32)(rect.origin.x - minX);
-		monitor->top = (INT32)(rect.origin.y - minY);
-		monitor->right = monitor->left + (INT32)rect.size.width - 1;
-		monitor->bottom = monitor->top + (INT32)rect.size.height - 1;
+		/* the origins all take the largest scale, so that displays of different
+		 * scales never overlap */
+		monitor->left = (INT32)lround((rect.origin.x - minX) * maxScale);
+		monitor->top = (INT32)lround((rect.origin.y - minY) * maxScale);
+		monitor->right = monitor->left + (INT32)lround(rect.size.width * pixelScales[x]) - 1;
+		monitor->bottom = monitor->top + (INT32)lround(rect.size.height * pixelScales[x]) - 1;
 		monitor->flags = (active[x] == mainDisplay) ? 1 : 0;
 
 		if (ids)
 			ids[x] = active[x];
 		if (bounds)
 			bounds[x] = rect;
+		if (scales)
+			scales[x] = pixelScales[x];
 	}
 
 	return count;
@@ -197,7 +244,7 @@ static UINT32 mac_shadow_list_displays(MONITOR_DEF* monitors, CGDirectDisplayID*
 
 static UINT32 mac_shadow_enum_monitors(MONITOR_DEF* monitors, UINT32 maxMonitors)
 {
-	return mac_shadow_list_displays(monitors, nullptr, nullptr, maxMonitors);
+	return mac_shadow_list_displays(monitors, nullptr, nullptr, nullptr, maxMonitors);
 }
 
 static BOOL mac_shadow_post(CGEventRef event)
@@ -960,14 +1007,14 @@ static void mac_shadow_cursor_update(macShadowSubsystem* mac, UINT64 now)
 	{
 		const double scale = mac_cursor_scale();
 		if (fabs(scale - mac->cursorScale) > 0.001)
-			WLog_INFO(TAG, "pointer size %.2f: the cursor is sent at that size, at most %d points",
+			WLog_INFO(TAG, "pointer size %.2f: the cursor is sent at that size, at most %d pixels",
 			          scale, MAC_SHADOW_CURSOR_MAX);
 		mac->cursorScale = scale;
 		mac->cursorScaleRead = now;
 	}
 
 	macCursorImage image = WINPR_C_ARRAY_INIT;
-	if (mac_cursor_get(&image, mac->cursorScale, MAC_SHADOW_CURSOR_MAX))
+	if (mac_cursor_get(&image, mac->cursorScale * mac->pixelScale, MAC_SHADOW_CURSOR_MAX))
 	{
 		EnterCriticalSection(&mac->clientLock);
 		const BOOL resend = mac->cursorResend;
@@ -1013,20 +1060,31 @@ static BOOL mac_shadow_mode_equal(CGDisplayModeRef a, CGDisplayModeRef b)
 	       (CGDisplayModeGetPixelHeight(a) == CGDisplayModeGetPixelHeight(b));
 }
 
-/* Whether mode a suits a client of width x height points better than mode b: the
- * same size, else the largest that fits in it, else the smallest; then HiDPI (drawn
- * at twice the size and captured in points, so text stays smooth); then the refresh
- * rate the display has now */
+/* Of two modes shared at the same size, whether the HiDPI one is better. Shared in
+ * points it always is: it is drawn at twice the size, so text stays smooth. Shared in
+ * pixels it leaves half the room each way, so only while that is still a full desktop:
+ * a 1920x1080 client gets 1920x1080 points, not 960x540. */
+static BOOL mac_shadow_mode_prefer_hidpi(CGDisplayModeRef mode)
+{
+	return mac_shadow_env_enabled(MAC_SHADOW_POINTS_ENV) ||
+	       ((CGDisplayModeGetWidth(mode) >= 1920) && (CGDisplayModeGetHeight(mode) >= 1080));
+}
+
+/* Whether mode a suits a client of width x height better than mode b: shared at the
+ * same size, else the largest that fits in it, else the smallest; then HiDPI or not
+ * (mac_shadow_mode_prefer_hidpi); then the refresh rate the display has now */
 static BOOL mac_shadow_mode_better(CGDisplayModeRef a, CGDisplayModeRef b, UINT32 width,
                                    UINT32 height, double refresh)
 {
 	if (!b)
 		return TRUE;
 
-	const size_t aw = CGDisplayModeGetWidth(a);
-	const size_t ah = CGDisplayModeGetHeight(a);
-	const size_t bw = CGDisplayModeGetWidth(b);
-	const size_t bh = CGDisplayModeGetHeight(b);
+	size_t aw = 0;
+	size_t ah = 0;
+	size_t bw = 0;
+	size_t bh = 0;
+	mac_shadow_mode_size(a, &aw, &ah);
+	mac_shadow_mode_size(b, &bw, &bh);
 
 	const BOOL aExact = (aw == width) && (ah == height);
 	const BOOL bExact = (bw == width) && (bh == height);
@@ -1046,14 +1104,14 @@ static BOOL mac_shadow_mode_better(CGDisplayModeRef a, CGDisplayModeRef b, UINT3
 	const BOOL aHiDPI = mac_shadow_mode_hidpi(a);
 	const BOOL bHiDPI = mac_shadow_mode_hidpi(b);
 	if (aHiDPI != bHiDPI)
-		return aHiDPI;
+		return mac_shadow_mode_prefer_hidpi(aHiDPI ? a : b) ? aHiDPI : bHiDPI;
 
 	const BOOL aRefresh = fabs(CGDisplayModeGetRefreshRate(a) - refresh) < 0.5;
 	const BOOL bRefresh = fabs(CGDisplayModeGetRefreshRate(b) - refresh) < 0.5;
 	return aRefresh && !bRefresh;
 }
 
-/* the display's mode for a client of width x height points, retained; nullptr when
+/* the display's mode for a client of width x height, retained; nullptr when
  * the display has no mode for a desktop */
 static CGDisplayModeRef mac_shadow_mode_for(CGDirectDisplayID display, UINT32 width, UINT32 height,
                                             CGDisplayModeRef current)
@@ -1105,7 +1163,7 @@ static BOOL mac_shadow_mode_set(CGDirectDisplayID display, CGDisplayModeRef mode
 }
 
 /* Subsystem thread: the display shared takes the mode that suits a client of
- * width x height points, and the surface and the clients its size */
+ * width x height, and the surface and the clients its size */
 static void mac_shadow_mode_follow(macShadowSubsystem* mac, UINT32 width, UINT32 height, BOOL* lost)
 {
 	WINPR_ASSERT(mac);
@@ -1294,8 +1352,10 @@ static void mac_shadow_displays_changed(macShadowSubsystem* mac, BOOL* lost)
 	MONITOR_DEF monitors[MAC_SHADOW_MAX_DISPLAYS] = WINPR_C_ARRAY_INIT;
 	CGDirectDisplayID ids[MAC_SHADOW_MAX_DISPLAYS] = WINPR_C_ARRAY_INIT;
 	CGRect bounds[MAC_SHADOW_MAX_DISPLAYS] = WINPR_C_ARRAY_INIT;
+	double scales[MAC_SHADOW_MAX_DISPLAYS] = WINPR_C_ARRAY_INIT;
 
-	const UINT32 count = mac_shadow_list_displays(monitors, ids, bounds, MAC_SHADOW_MAX_DISPLAYS);
+	const UINT32 count =
+	    mac_shadow_list_displays(monitors, ids, bounds, scales, MAC_SHADOW_MAX_DISPLAYS);
 	if (count == 0)
 		return;
 
@@ -1324,6 +1384,7 @@ static void mac_shadow_displays_changed(macShadowSubsystem* mac, BOOL* lost)
 	mac_shadow_set_virtual_screen(subsystem, count);
 	mac->display = ids[selected];
 	mac->bounds = bounds[selected];
+	mac->pixelScale = scales[selected];
 	mac->width = width;
 	mac->height = height;
 	mac->config.display = mac->display;
@@ -1357,8 +1418,12 @@ static void mac_shadow_check_displays(macShadowSubsystem* mac, UINT64 now, BOOL*
 
 	uint32_t count = 0;
 	const CGRect bounds = CGDisplayBounds(mac->display);
+	/* a switch between HiDPI and not can leave the size in points as it is. A display
+	 * without a mode now (it turned off) has not changed. */
+	const double scale = mac_shadow_pixel_scale(mac->display);
+	const BOOL sameScale = (scale <= 0.0) || (fabs(scale - mac->pixelScale) < 0.001);
 	if ((CGGetActiveDisplayList(0, nullptr, &count) != kCGErrorSuccess) ||
-	    ((count == mac->common.numMonitors) && CGRectEqualToRect(bounds, mac->bounds)))
+	    ((count == mac->common.numMonitors) && CGRectEqualToRect(bounds, mac->bounds) && sameScale))
 		return;
 
 	mac_shadow_displays_changed(mac, lost);
@@ -1487,8 +1552,10 @@ static int mac_shadow_subsystem_init(rdpShadowSubsystem* subsystem)
 	macShadowSubsystem* mac = (macShadowSubsystem*)subsystem;
 	CGDirectDisplayID ids[MAC_SHADOW_MAX_DISPLAYS] = WINPR_C_ARRAY_INIT;
 	CGRect bounds[MAC_SHADOW_MAX_DISPLAYS] = WINPR_C_ARRAY_INIT;
+	double scales[MAC_SHADOW_MAX_DISPLAYS] = WINPR_C_ARRAY_INIT;
 
-	const UINT32 count = mac_shadow_list_displays(subsystem->monitors, ids, bounds, ARRAYSIZE(ids));
+	const UINT32 count =
+	    mac_shadow_list_displays(subsystem->monitors, ids, bounds, scales, ARRAYSIZE(ids));
 	if (count == 0)
 	{
 		WLog_ERR(TAG, "no display found");
@@ -1502,8 +1569,9 @@ static int mac_shadow_subsystem_init(rdpShadowSubsystem* subsystem)
 	const MONITOR_DEF* monitor = &subsystem->monitors[subsystem->selectedMonitor];
 	mac->display = ids[subsystem->selectedMonitor];
 	mac->bounds = bounds[subsystem->selectedMonitor];
-	/* the surface has the size of the display in points: on a Retina display
-	 * ScreenCaptureKit scales the picture down to it */
+	mac->pixelScale = scales[subsystem->selectedMonitor];
+	/* the surface has the size of the display in pixels, or in points when asked to
+	 * (MAC_SHADOW_POINTS_ENV): ScreenCaptureKit scales the picture to it */
 	mac->width = (UINT32)(monitor->right - monitor->left + 1);
 	mac->height = (UINT32)(monitor->bottom - monitor->top + 1);
 
@@ -1518,9 +1586,9 @@ static int mac_shadow_subsystem_init(rdpShadowSubsystem* subsystem)
 
 	WLog_INFO(TAG,
 	          "sharing display %" PRIu32 " (%" PRIu32 " of %" PRIu32 "): %" PRIu32 "x%" PRIu32
-	          " at %.0f,%.0f",
+	          " at %.0f,%.0f, %.2f pixels per point",
 	          mac->display, subsystem->selectedMonitor, count, mac->width, mac->height,
-	          mac->bounds.origin.x, mac->bounds.origin.y);
+	          mac->bounds.origin.x, mac->bounds.origin.y, mac->pixelScale);
 
 	if (!mac_capture_check_access())
 		return -1;
@@ -1528,10 +1596,7 @@ static int mac_shadow_subsystem_init(rdpShadowSubsystem* subsystem)
 	(void)mac_shadow_check_input_access();
 
 	{
-		/* on unless unset, empty or "0" */
-		// NOLINTNEXTLINE(concurrency-mt-unsafe)
-		const char* resize = getenv(MAC_SHADOW_RESIZE_ENV);
-		mac->resize = resize && (resize[0] != '\0') && (strcmp(resize, "0") != 0);
+		mac->resize = mac_shadow_env_enabled(MAC_SHADOW_RESIZE_ENV);
 		if (mac->resize && subsystem->server && subsystem->server->shareSubRect)
 		{
 			WLog_WARN(TAG, "%s: a part of the screen is shared, the display keeps its size",

@@ -51,6 +51,8 @@ struct mac_shadow_subsystem
 	/* the size of the surface and of the captured frames, in pixels */
 	UINT32 width;
 	UINT32 height;
+	/* pixels of the surface per point: 2 for a Retina display at its full size */
+	double pixelScale;
 
 	/* the stream, how it was made (to make it again) and the event its end
 	 * sets: it ends when the display turns off, and starts again once the
