@@ -252,7 +252,9 @@ static BOOL mac_shadow_post(CGEventRef event)
 	if (!event)
 		return FALSE;
 
-	CGEventPost(kCGHIDEventTap, event);
+	/* into the session of this process: with fast user switching, what is posted at the
+	 * HID tap goes to the session on the screen, which can be that of another user */
+	CGEventPost(kCGSessionEventTap, event);
 	CFRelease(event);
 	return TRUE;
 }
