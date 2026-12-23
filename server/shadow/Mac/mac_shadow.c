@@ -957,19 +957,26 @@ static BOOL mac_shadow_cursor_send_shape(macShadowSubsystem* mac, const macCurso
 	                                   nullptr) >= 0;
 }
 
-static void mac_shadow_cursor_send_position(macShadowSubsystem* mac, UINT64 now)
+static void mac_shadow_cursor_send_position(macShadowSubsystem* mac)
 {
-	EnterCriticalSection(&mac->clientLock);
-	const UINT64 input = mac->pointerInput;
-	LeaveCriticalSection(&mac->clientLock);
-	if (now - input < MAC_SHADOW_CURSOR_QUIET_MS)
-		return;
-
 	CGEventRef event = CGEventCreate(nullptr);
 	if (!event)
 		return;
 	const CGPoint where = CGEventGetLocation(event);
 	CFRelease(event);
+
+	/* In a session that is not on the screen, macOS says for a moment that the pointer is in the
+	 * upper left corner while events are posted: only what two looks agree on is where it is. */
+	const BOOL settled = CGPointEqualToPoint(where, mac->pointerSeen);
+	mac->pointerSeen = where;
+
+	/* Look at the time after the position: a client can move the pointer at any moment, and what
+	 * was read before its move must not take its pointer back. */
+	EnterCriticalSection(&mac->clientLock);
+	const UINT64 quiet = GetTickCount64() - mac->pointerInput;
+	LeaveCriticalSection(&mac->clientLock);
+	if (!settled || (quiet < MAC_SHADOW_CURSOR_QUIET_MS))
+		return;
 
 	/* from global points to the surface, as mac_shadow_point the other way */
 	const CGFloat x =
@@ -981,6 +988,8 @@ static void mac_shadow_cursor_send_position(macShadowSubsystem* mac, UINT64 now)
 	if ((xPos == mac->common.pointerX) && (yPos == mac->common.pointerY))
 		return;
 
+	WLog_DBG(TAG, "the pointer is at %" PRIu32 ",%" PRIu32 ", %" PRIu64 " ms after the last input",
+	         xPos, yPos, quiet);
 	mac->common.pointerX = xPos;
 	mac->common.pointerY = yPos;
 
@@ -1033,7 +1042,7 @@ static void mac_shadow_cursor_update(macShadowSubsystem* mac, UINT64 now)
 		mac_cursor_image_free(&image);
 	}
 
-	mac_shadow_cursor_send_position(mac, now);
+	mac_shadow_cursor_send_position(mac);
 }
 
 static BOOL mac_shadow_has_clients(macShadowSubsystem* mac)

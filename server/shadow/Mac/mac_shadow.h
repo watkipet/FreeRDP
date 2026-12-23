@@ -108,6 +108,7 @@ struct mac_shadow_subsystem
 	UINT32 clients;
 	IOPMAssertionID awake;
 	UINT64 pointerInput;
+	CGPoint pointerSeen; /* where the last look found the pointer */
 	BOOL cursorResend;
 
 	/* the display takes the size of the client (FREERDP_SHADOW_MAC_RESIZE). Under
