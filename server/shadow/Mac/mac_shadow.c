@@ -2001,9 +2001,23 @@ static void mac_shadow_follow_client(macShadowSubsystem* mac, rdpShadowClient* c
 	WINPR_ASSERT(client);
 
 	const rdpSettings* settings = client->context.settings;
-	const UINT32 width = freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth);
-	const UINT32 height = freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight);
-	WLog_INFO(TAG, "a client connects with %" PRIu32 "x%" PRIu32, width, height);
+	UINT32 width = freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth);
+	UINT32 height = freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight);
+
+	/* A client that wants to use all its monitors gets one: it shows that on its primary one */
+	const UINT32 count = freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount);
+	for (UINT32 x = 0; (count > 1) && (x < count); x++)
+	{
+		const rdpMonitor* monitor =
+		    freerdp_settings_get_pointer_array(settings, FreeRDP_MonitorDefArray, x);
+		if (monitor && monitor->is_primary && (monitor->width > 0) && (monitor->height > 0))
+		{
+			width = (UINT32)monitor->width;
+			height = (UINT32)monitor->height;
+		}
+	}
+	WLog_INFO(TAG, "a client connects with %" PRIu32 "x%" PRIu32 ", %" PRIu32 " monitor(s)", width,
+	          height, count);
 
 	const LONG request = mac_shadow_request_size(mac, width, height);
 	if (request == 0)

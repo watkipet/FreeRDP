@@ -2179,6 +2179,15 @@ BOOL gcc_read_client_monitor_data(wStream* s, rdpMcs* mcs)
 		return FALSE;
 	}
 
+	/* A server's own layout can be shorter than the one of the client. The entries that don't fit can't be
+	 * left out: the rest of the block, and the extended data after it, would not match. */
+	if (settings->ServerMode && (monitorCount > settings->MonitorDefArraySize))
+	{
+		if (!freerdp_settings_set_pointer_len(settings, FreeRDP_MonitorDefArray, nullptr,
+		                                      monitorCount))
+			return FALSE;
+	}
+
 	if (monitorCount > settings->MonitorDefArraySize)
 	{
 		WLog_Print(mcs->log, WLOG_ERROR,
