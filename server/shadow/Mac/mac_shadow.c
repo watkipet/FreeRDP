@@ -59,6 +59,11 @@
  * what the server sees by a round trip, and would jump back */
 #define MAC_SHADOW_CURSOR_MS 30
 #define MAC_SHADOW_CURSOR_QUIET_MS 500
+/* how long a click waits for the pointer to get to its place, and how often it looks */
+#define MAC_SHADOW_ARRIVE_MS 20
+#define MAC_SHADOW_ARRIVE_STEP_US 250
+/* how often to look whether the session is on the screen */
+#define MAC_SHADOW_CONSOLE_MS 1000
 /* the largest cursor sent, in pixels of the surface */
 #define MAC_SHADOW_CURSOR_MAX 96
 /* how often to read the Accessibility pointer size again */
@@ -391,6 +396,7 @@ static BOOL mac_shadow_mouse_move(macShadowSubsystem* mac, CGPoint point)
 	EnterCriticalSection(&mac->clientLock);
 	mac->pointerInput = GetTickCount64();
 	LeaveCriticalSection(&mac->clientLock);
+	mac->pointerSent = point;
 
 	/* with a button held the move is a drag, as macOS expects it */
 	if (mac->buttonsDown & (1u << kCGMouseButtonLeft))
@@ -407,9 +413,61 @@ static BOOL mac_shadow_mouse_move(macShadowSubsystem* mac, CGPoint point)
 	return mac_shadow_mouse_event(mac, kCGEventMouseMoved, point, kCGMouseButtonLeft, 0);
 }
 
+WINPR_ATTR_NODISCARD
+static BOOL mac_shadow_pointer_is_at(CGPoint point)
+{
+	CGEventRef event = CGEventCreate(nullptr);
+	if (!event)
+		return FALSE;
+	const CGPoint where = CGEventGetLocation(event);
+	CFRelease(event);
+	return (fabs(where.x - point.x) < 1.0) && (fabs(where.y - point.y) < 1.0);
+}
+
+/* Gets the pointer to the place of a click or a turn of the wheel before that is posted.
+ *
+ * For each mouse event posted, WindowServer first warps the pointer to the event's place. In a
+ * session that is not on the screen (fast user switching) it finds no display there, and takes its
+ * fallback for a pointer on no display: 10,10. Only a move puts the pointer right again, a moment
+ * later. After a click it stays in the corner: a menu bar then opens the Apple menu instead of
+ * the one clicked. Nothing goes wrong when the pointer is at the place already, so a click
+ * needs a move there first, and that move must have arrived. */
+static void mac_shadow_pointer_arrive(macShadowSubsystem* mac, CGPoint point)
+{
+	if (mac_shadow_pointer_is_at(point))
+		return;
+	if (!CGPointEqualToPoint(point, mac->pointerSent) && !mac_shadow_mouse_move(mac, point))
+		return;
+
+	/* a move sent just before may still be on its way; if it was before some other program moved
+	 * the pointer, half of the time is enough to know, and it is sent again */
+	const UINT64 start = GetTickCount64();
+	BOOL again = TRUE;
+	while (!mac_shadow_pointer_is_at(point))
+	{
+		const UINT64 waited = GetTickCount64() - start;
+		if (waited >= MAC_SHADOW_ARRIVE_MS)
+		{
+			WLog_DBG(TAG, "the pointer did not get to %.1f,%.1f in %d ms", point.x, point.y,
+			         MAC_SHADOW_ARRIVE_MS);
+			return;
+		}
+		if (again && (waited >= MAC_SHADOW_ARRIVE_MS / 2))
+		{
+			again = FALSE;
+			if (!mac_shadow_mouse_move(mac, point))
+				return;
+		}
+		USleep(MAC_SHADOW_ARRIVE_STEP_US);
+	}
+}
+
 static BOOL mac_shadow_mouse_button(macShadowSubsystem* mac, CGMouseButton button, BOOL down,
                                     CGPoint point)
 {
+	/* while the buttons are as they were: with one held, the move is a drag */
+	mac_shadow_pointer_arrive(mac, point);
+
 	CGEventType type = kCGEventNull;
 
 	switch (button)
@@ -462,6 +520,13 @@ static BOOL mac_shadow_mouse_wheel(macShadowSubsystem* mac, UINT16 flags, BOOL h
 	if (lines == 0)
 		return TRUE;
 	*remainder -= lines * 120;
+
+	/* the event gets the place of the pointer when it is made: not while a move is on its way */
+	EnterCriticalSection(&mac->clientLock);
+	const UINT64 quiet = GetTickCount64() - mac->pointerInput;
+	LeaveCriticalSection(&mac->clientLock);
+	if (quiet < MAC_SHADOW_CURSOR_QUIET_MS)
+		mac_shadow_pointer_arrive(mac, mac->pointerSent);
 
 	/* RDP: positive is up, and right; Quartz: positive is up, and left */
 	const int32_t vertical = horizontal ? 0 : lines;
@@ -1007,6 +1072,39 @@ static void mac_shadow_cursor_send_position(macShadowSubsystem* mac)
 
 /* The clients draw the cursor themselves (the frames have none): its shape
  * when it changed, and where it is when something else than a client moved it */
+/* In a session that is not on the screen, WindowServer draws its own cursor into the picture that
+ * is captured, although the capture leaves cursors out: an arrow in the upper left corner. The
+ * clients draw the cursor themselves, so it is hidden while there are any. On the screen it is
+ * needed, and the capture does leave it out. */
+static void mac_shadow_cursor_hide(macShadowSubsystem* mac, UINT64 now, BOOL clients)
+{
+	if (!clients)
+		mac->cursorBackground = FALSE;
+	else if (now >= mac->cursorConsoleNext)
+	{
+		mac->cursorBackground = !mac_capture_on_console();
+		mac->cursorConsoleNext = now + MAC_SHADOW_CONSOLE_MS;
+	}
+
+	if (!mac->cursorBackground)
+	{
+		if (mac->cursorHidden)
+			mac_cursor_show();
+		mac->cursorHidden = FALSE;
+		return;
+	}
+
+	/* WindowServer shows it again when another application comes to the front */
+	if (mac_cursor_visible())
+	{
+		if (!mac_cursor_hide() && !mac->cursorHidden)
+			WLog_WARN(TAG,
+			          "cannot hide the cursor of WindowServer: the clients may see an arrow in "
+			          "the upper left corner");
+		mac->cursorHidden = TRUE;
+	}
+}
+
 static void mac_shadow_cursor_update(macShadowSubsystem* mac, UINT64 now)
 {
 	if (now < mac->cursorNext)
@@ -1483,6 +1581,7 @@ static DWORD WINAPI mac_shadow_subsystem_thread(LPVOID arg)
 		}
 
 		mac_shadow_check_displays(mac, now, &lost);
+		mac_shadow_cursor_hide(mac, now, clients);
 		if (clients)
 			mac_shadow_cursor_update(mac, now);
 
@@ -1502,6 +1601,7 @@ static DWORD WINAPI mac_shadow_subsystem_thread(LPVOID arg)
 	}
 
 out:
+	mac_shadow_cursor_hide(mac, GetTickCount64(), FALSE);
 	ExitThread(0);
 	return 0;
 }

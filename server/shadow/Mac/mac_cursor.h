@@ -51,6 +51,18 @@ extern "C"
 
 	void mac_cursor_image_free(macCursorImage* image);
 
+	/* The cursor WindowServer draws in the session of this process. Hide it only while it is
+	 * visible: macOS counts, and one mac_cursor_show takes back one mac_cursor_hide. It is shown
+	 * again as well when the process ends. FALSE when macOS does not let a program in the
+	 * background hide it. */
+	WINPR_ATTR_NODISCARD
+	BOOL mac_cursor_visible(void);
+
+	WINPR_ATTR_NODISCARD
+	BOOL mac_cursor_hide(void);
+
+	void mac_cursor_show(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -286,9 +286,7 @@ static SCDisplay *mac_capture_find_display(CGDirectDisplayID displayID)
 	return nil;
 }
 
-/* Whether the session of this process is the one on the screen of the Mac. With fast
- * user switching the others go on in the background. */
-static BOOL mac_capture_on_console(void)
+BOOL mac_capture_on_console(void)
 {
 	NSDictionary *session = CFBridgingRelease(CGSessionCopyCurrentDictionary());
 	NSNumber *onConsole = session[(__bridge NSString *)kCGSessionOnConsoleKey];

@@ -18,6 +18,7 @@
 
 #import <AppKit/AppKit.h>
 
+#include <dlfcn.h>
 #include <math.h>
 
 #include <winpr/assert.h>
@@ -109,6 +110,40 @@ double mac_cursor_scale(void)
 	if (!isfinite(scale) || (scale < 1.0))
 		return 1.0;
 	return fmin(scale, 4.0);
+}
+
+BOOL mac_cursor_visible(void)
+{
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+	/* deprecated without a replacement */
+	return CGCursorIsVisible() ? TRUE : FALSE;
+#pragma clang diagnostic pop
+}
+
+void mac_cursor_show(void)
+{
+	(void)CGDisplayShowCursor(kCGNullDirectDisplay);
+}
+
+BOOL mac_cursor_hide(void)
+{
+	/* only the application in front may hide the cursor, unless its connection to WindowServer
+	 * has this property. There is no public call for that: do without where it is missing. */
+	typedef int (*fnMainConnectionID)(void);
+	typedef CGError (*fnSetConnectionProperty)(int, int, CFStringRef, CFTypeRef);
+	const fnMainConnectionID connectionID =
+	    (fnMainConnectionID)dlsym(RTLD_DEFAULT, "CGSMainConnectionID");
+	const fnSetConnectionProperty setProperty =
+	    (fnSetConnectionProperty)dlsym(RTLD_DEFAULT, "CGSSetConnectionProperty");
+	if (!connectionID || !setProperty)
+		return FALSE;
+
+	const int connection = connectionID();
+	if (setProperty(connection, connection, CFSTR("SetsCursorInBackground"), kCFBooleanTrue) !=
+	    kCGErrorSuccess)
+		return FALSE;
+	return CGDisplayHideCursor(kCGNullDirectDisplay) == kCGErrorSuccess;
 }
 
 void mac_cursor_image_free(macCursorImage *image)

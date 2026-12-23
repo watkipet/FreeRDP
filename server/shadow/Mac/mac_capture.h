@@ -67,6 +67,11 @@ extern "C"
 	WINPR_ATTR_NODISCARD
 	BOOL mac_capture_check_access(void);
 
+	/* Whether the session of this process is the one on the screen of the Mac, TRUE when that is
+	 * not known. With fast user switching the others go on in the background. */
+	WINPR_ATTR_NODISCARD
+	BOOL mac_capture_on_console(void);
+
 	void mac_capture_free(macCapture *capture);
 
 	WINPR_ATTR_MALLOC(mac_capture_free, 1)
