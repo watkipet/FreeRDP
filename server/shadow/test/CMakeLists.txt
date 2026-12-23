@@ -13,6 +13,7 @@ set(${MODULE_PREFIX}_TESTS
     TestShadowInputSync.c
     TestShadowInputKeys.c
     TestShadowMonitorLayout.c
+    TestShadowMove.c
     TestShadowServerOptions.c
     TestShadowWdsPort.c
     TestShadowBindAddress.c
@@ -28,8 +29,8 @@ endif()
 
 create_test_sourcelist(${MODULE_PREFIX}_SRCS ${${MODULE_PREFIX}_DRIVER} ${${MODULE_PREFIX}_TESTS})
 
-# the bind-address parser is private to the library: its file is built in
-add_executable(${MODULE_NAME} ${${MODULE_PREFIX}_SRCS} ../shadow_bind.c)
+# the bind-address parser and the scroll detection are private to the library: their files are built in
+add_executable(${MODULE_NAME} ${${MODULE_PREFIX}_SRCS} ../shadow_bind.c ../shadow_move.c)
 
 target_link_libraries(${MODULE_NAME} PRIVATE freerdp-shadow freerdp-server freerdp winpr)
 

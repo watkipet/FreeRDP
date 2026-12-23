@@ -27,6 +27,8 @@
 
 #include <freerdp/server/shadow.h>
 
+#include "shadow_move.h"
+
 /* GFX frames a client may have unacknowledged before it gets no new one, like xrdp's
  * XRDP_GFX_FRAMES_IN_FLIGHT=8; FREERDP_SHADOW_GFX_FRAMES_IN_FLIGHT overrides it */
 #define SHADOW_GFX_FRAMES_IN_FLIGHT 8
@@ -93,6 +95,11 @@ struct rdp_shadow_encoder
 	UINT32 gfxSnapshotHeight;
 	UINT32 gfxSnapshotStep;
 	BOOL gfxSnapshotValid;
+
+	/* GFX progressive (shadow_move.c): what the client shows. gfxForget: it asked for a
+	 * part again, so nothing is taken as shown (guarded by the client's lock). */
+	SHADOW_MOVE_CONTEXT* gfxMoves;
+	BOOL gfxForget;
 };
 
 #ifdef __cplusplus

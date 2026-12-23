@@ -604,6 +604,9 @@ static int shadow_encoder_uninit(rdpShadowEncoder* encoder)
 	encoder->gfxSnapshotHeight = 0;
 	encoder->gfxSnapshotStep = 0;
 
+	shadow_move_context_free(encoder->gfxMoves);
+	encoder->gfxMoves = nullptr;
+
 	return 1;
 }
 

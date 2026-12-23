@@ -38,6 +38,8 @@ set(SRCS
     shadow_bind.h
     shadow_rfx_dirty.c
     shadow_rfx_dirty.h
+    shadow_move.c
+    shadow_move.h
     shadow_capture.c
     shadow_capture.h
     shadow_channels.c

@@ -794,6 +794,17 @@ static void shadow_client_udp_write_unblocked(void* custom)
 }
 #endif
 
+/* The client asks for a part of the screen again: it may have lost what was sent */
+static void shadow_client_forget_shown(rdpShadowClient* client)
+{
+	WINPR_ASSERT(client);
+
+	EnterCriticalSection(&(client->lock));
+	if (client->encoder)
+		client->encoder->gfxForget = TRUE;
+	LeaveCriticalSection(&(client->lock));
+}
+
 WINPR_ATTR_NODISCARD
 static BOOL shadow_client_refresh_rect(rdpContext* context, BYTE count, const RECTANGLE_16* areas)
 {
@@ -804,6 +815,7 @@ static BOOL shadow_client_refresh_rect(rdpContext* context, BYTE count, const RE
 	if (count && !areas)
 		return FALSE;
 
+	shadow_client_forget_shown(client);
 	if (count)
 	{
 		rects = (RECTANGLE_16*)calloc(count, sizeof(RECTANGLE_16));
@@ -837,6 +849,7 @@ static BOOL shadow_client_suppress_output(rdpContext* context, BYTE allow, const
 
 	if (allow)
 	{
+		shadow_client_forget_shown(client);
 		if (area)
 		{
 			shadow_client_convert_rects(client, &region, area, 1);
@@ -2204,6 +2217,155 @@ static BOOL shadow_client_send_surface_gfx(rdpShadowClient* client, const BYTE* 
 	                                       &cmdend);
 }
 
+/* Whether shadow_client_send_surface_gfx would encode with progressive */
+WINPR_ATTR_NODISCARD
+static BOOL shadow_client_gfx_is_progressive(const rdpShadowClient* client)
+{
+	WINPR_ASSERT(client);
+	const rdpSettings* settings = client->context.settings;
+
+#if defined(WITH_GFX_AV2)
+	if (freerdp_settings_get_bool(settings, FreeRDP_GfxCodecAV2) &&
+	    (client->confirmedCaps.version == RDPGFX_CAPVERSION_FRDP_2))
+		return FALSE;
+#endif
+#if defined(WITH_GFX_AV1)
+	if (shadow_client_av1_enabled(client))
+		return FALSE;
+#endif
+#if defined(WITH_GFX_AZURE)
+	if (shadow_client_hevc_enabled(client))
+		return FALSE;
+#endif
+#ifdef WITH_GFX_H264
+	if ((freerdp_settings_get_bool(settings, FreeRDP_GfxAVC444) ||
+	     freerdp_settings_get_bool(settings, FreeRDP_GfxAVC444v2)) &&
+	    shadow_avc444_enabled(client))
+		return FALSE;
+	if (freerdp_settings_get_bool(settings, FreeRDP_GfxH264) && shadow_avc420_enabled(client))
+		return FALSE;
+#endif
+	if (freerdp_settings_get_bool(settings, FreeRDP_RemoteFxCodec) &&
+	    (freerdp_settings_get_uint32(settings, FreeRDP_RemoteFxCodecId) != 0))
+		return FALSE;
+	return freerdp_settings_get_bool(settings, FreeRDP_GfxProgressive);
+}
+
+/* What scrolled is moved on the client, and of the rest only the tiles that differ from what it
+ * shows are encoded: one frame, or none if it shows everything already. */
+WINPR_ATTR_NODISCARD
+static BOOL shadow_client_send_surface_changes(rdpShadowClient* client, const BYTE* pSrcData,
+                                               UINT32 nSrcStep, UINT32 SrcFormat, UINT32 width,
+                                               UINT32 height, const REGION16* damage)
+{
+	WINPR_ASSERT(client);
+	WINPR_ASSERT(damage);
+
+	rdpShadowEncoder* encoder = client->encoder;
+	RdpgfxServerContext* rdpgfx = client->rdpgfx;
+	if (!encoder || !rdpgfx || !pSrcData)
+		return FALSE;
+
+	const UINT64 begin = winpr_GetTickCount64NS();
+	EnterCriticalSection(&(client->lock));
+	const BOOL forget = encoder->gfxForget;
+	encoder->gfxForget = FALSE;
+	LeaveCriticalSection(&(client->lock));
+
+	if (!shadow_move_context_matches(encoder->gfxMoves, width, height))
+	{
+		shadow_move_context_free(encoder->gfxMoves);
+		encoder->gfxMoves = shadow_move_context_new(width, height);
+		if (!encoder->gfxMoves)
+			return FALSE;
+	}
+	else if (forget)
+		shadow_move_context_invalidate(encoder->gfxMoves);
+
+	BOOL rc = FALSE;
+	SHADOW_MOVE moves[SHADOW_MOVE_MAX] = WINPR_C_ARRAY_INIT;
+	UINT32 numMoves = 0;
+	RDPGFX_SURFACE_COMMAND cmd = WINPR_C_ARRAY_INIT;
+	REGION16 residual;
+	region16_init(&residual);
+	if (!shadow_move_plan(encoder->gfxMoves, pSrcData, nSrcStep, damage, moves, &numMoves,
+	                      &residual))
+		goto out;
+
+	const BOOL encode = !region16_is_empty(&residual);
+	if (!encode && (numMoves == 0))
+	{
+		rc = TRUE;
+		goto out;
+	}
+	const UINT64 planned = winpr_GetTickCount64NS();
+
+	if (encode)
+	{
+		if (shadow_encoder_prepare(encoder, FREERDP_CODEC_PROGRESSIVE) < 0)
+		{
+			WLog_ERR(TAG, "Failed to prepare encoder FREERDP_CODEC_PROGRESSIVE");
+			goto out;
+		}
+		if (progressive_compress(encoder->progressive, pSrcData, nSrcStep * height, SrcFormat,
+		                         width, height, nSrcStep, &residual, &cmd.data, &cmd.length) <= 0)
+		{
+			WLog_ERR(TAG, "progressive_compress failed");
+			goto out;
+		}
+		cmd.surfaceId = client->surfaceId;
+		cmd.codecId = RDPGFX_CODECID_CAPROGRESSIVE;
+		cmd.format = PIXEL_FORMAT_BGRX32;
+		cmd.right = width;
+		cmd.bottom = height;
+		cmd.width = width;
+		cmd.height = height;
+	}
+
+	SYSTEMTIME sTime = WINPR_C_ARRAY_INIT;
+	GetSystemTime(&sTime);
+	RDPGFX_START_FRAME_PDU start = WINPR_C_ARRAY_INIT;
+	start.timestamp = (UINT32)(sTime.wHour << 22U | sTime.wMinute << 16U | sTime.wSecond << 10U |
+	                           sTime.wMilliseconds);
+	start.frameId = shadow_encoder_create_frame_id(encoder);
+	const RDPGFX_END_FRAME_PDU end = { .frameId = start.frameId };
+
+	UINT error = IFCALLRESULT(CHANNEL_RC_OK, rdpgfx->StartFrame, rdpgfx, &start);
+	for (UINT32 index = 0; (error == CHANNEL_RC_OK) && (index < numMoves); index++)
+	{
+		RDPGFX_POINT16 point = { .x = moves[index].dest.left, .y = moves[index].dest.top };
+		const RDPGFX_SURFACE_TO_SURFACE_PDU move = { .surfaceIdSrc = client->surfaceId,
+			                                         .surfaceIdDest = client->surfaceId,
+			                                         .rectSrc = moves[index].src,
+			                                         .destPtsCount = 1,
+			                                         .destPts = &point };
+		error = IFCALLRESULT(CHANNEL_RC_OK, rdpgfx->SurfaceToSurface, rdpgfx, &move);
+	}
+	if ((error == CHANNEL_RC_OK) && encode)
+		error = IFCALLRESULT(CHANNEL_RC_OK, rdpgfx->SurfaceCommand, rdpgfx, &cmd);
+	if (error == CHANNEL_RC_OK)
+		error = IFCALLRESULT(CHANNEL_RC_OK, rdpgfx->EndFrame, rdpgfx, &end);
+	if (error != CHANNEL_RC_OK)
+	{
+		WLog_ERR(TAG, "sending a frame failed with error %" PRIu32 "", error);
+		goto out;
+	}
+
+	WLog_DBG(TAG,
+	         "frame %" PRIu32 ": %" PRIu32 " moves, %d rects of changed tiles in %" PRIu32
+	         " bytes, compared in %" PRIu64 " us, all %" PRIu64 " us",
+	         start.frameId, numMoves, region16_n_rects(&residual), cmd.length,
+	         (planned - begin) / 1000, (winpr_GetTickCount64NS() - begin) / 1000);
+	rc = TRUE;
+
+out:
+	/* what was planned did not reach the client */
+	if (!rc)
+		shadow_move_context_invalidate(encoder->gfxMoves);
+	region16_uninit(&residual);
+	return rc;
+}
+
 WINPR_ATTR_NODISCARD
 static BOOL stream_surface_bits_supported(const rdpSettings* settings)
 {
@@ -2847,6 +3009,17 @@ static BOOL shadow_client_send_surface_update(rdpShadowClient* client, SHADOW_GF
 					goto out;
 
 				pStatus->gfxSurfaceCreated = TRUE;
+				/* a new surface shows nothing yet */
+				if (client->encoder && client->encoder->gfxMoves)
+					shadow_move_context_invalidate(client->encoder->gfxMoves);
+			}
+
+			if (!server->shareSubRect && shadow_client_gfx_is_progressive(client))
+			{
+				ret = shadow_client_send_surface_changes(client, pSrcData, nSrcStep, SrcFormat,
+				                                         surface->width, surface->height,
+				                                         &invalidRegion);
+				goto out;
 			}
 
 			WINPR_ASSERT(nWidth >= 0);
