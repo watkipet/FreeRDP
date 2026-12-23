@@ -316,6 +316,10 @@ macCapture *mac_capture_new(const macCaptureConfig *config)
 		SCStreamConfiguration *streamConfig = [[SCStreamConfiguration alloc] init];
 		streamConfig.width = config->width;
 		streamConfig.height = config->height;
+		/* the frame is all picture, also when it is larger than the display */
+		streamConfig.scalesToFit = YES;
+		if (@available(macOS 14.0, *))
+			streamConfig.preservesAspectRatio = NO;
 		streamConfig.pixelFormat = kCVPixelFormatType_32BGRA;
 		streamConfig.colorSpaceName = kCGColorSpaceSRGB;
 		const UINT32 fps = (config->fps > 1) ? config->fps : 1;

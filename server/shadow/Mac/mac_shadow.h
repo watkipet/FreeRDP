@@ -48,10 +48,21 @@ struct mac_shadow_subsystem
 	/* the display shared, in global display coordinates (points) */
 	CGDirectDisplayID display;
 	CGRect bounds;
-	/* the size of the surface and of the captured frames, in pixels */
+	/* its size in pixels, and its pixels per point: 2 for a Retina display at its full size */
+	UINT32 displayWidth;
+	UINT32 displayHeight;
+	double displayScale;
+	/* the size of the picture of it, which is that of the captured frames: scaled to fit in the
+	 * surface, which has the size the client asked for (mac_shadow_fit). The margins to the left
+	 * and above are what centres it. All in pixels, and changed only on the subsystem thread. */
 	UINT32 width;
 	UINT32 height;
-	/* pixels of the surface per point: 2 for a Retina display at its full size */
+	UINT32 surfaceWidth;
+	UINT32 surfaceHeight;
+	UINT32 marginX;
+	UINT32 marginY;
+	BOOL scaled;
+	/* pixels of the picture per point */
 	double pixelScale;
 
 	/* the stream, how it was made (to make it again) and the event its end
@@ -123,15 +134,11 @@ struct mac_shadow_subsystem
 	 * Only on the subsystem thread: the mode the display had before (set again when
 	 * the last interactive client leaves) and the mode set for a client */
 	BOOL resize;
-	/* The desktop of the clients has the shape of the window or screen of that client, with the display
-	 * in the middle and black margins, so that a client that scales it to its window doesn't
-	 * distort it. The margins are to the left (and right) and above (and below), in pixels of the
-	 * surface, and change only on the subsystem thread. */
+	BOOL resizeBackground; /* only while the session is not the one on the screen */
+	/* the picture has the size of the client: the one below, 0 before the first client */
 	BOOL follow;
 	UINT32 shapeWidth;
 	UINT32 shapeHeight;
-	UINT32 marginX;
-	UINT32 marginY;
 	wArrayList *interactive;
 	rdpShadowClient *sizeClient;
 	CGDirectDisplayID originalDisplay;

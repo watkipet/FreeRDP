@@ -73,10 +73,18 @@
 /* how often the sound statistics are logged (debug level) */
 #define MAC_SHADOW_AUDIO_LOG_MS 5000
 
-/* FREERDP_SHADOW_MAC_RESIZE=1: the display shared takes the size of the client, in
- * one of its own modes, and goes back to its mode when the last interactive client
- * has left. Off by default: it changes what is on the screen of the Mac itself. */
+/* The picture always gets the size of the client. The display keeps its mode, unless
+ * FREERDP_SHADOW_MAC_RESIZE=1: then the display shared takes the mode closest to the size of the
+ * client, and goes back to its mode when the last interactive client has left. Off by default: it
+ * changes what is on the screen of the Mac itself.
+ * FREERDP_SHADOW_MAC_RESIZE=background does that only while the session is not the one on the
+ * screen, and leaves the display as it is when the clients have left: the next one likely has the
+ * same size, and nobody else sees it. */
 #define MAC_SHADOW_RESIZE_ENV "FREERDP_SHADOW_MAC_RESIZE"
+#define MAC_SHADOW_RESIZE_BACKGROUND "background"
+/* the sizes a client can ask for, as Display Control has them */
+#define MAC_SHADOW_SIZE_MIN 200
+#define MAC_SHADOW_SIZE_MAX 8192
 /* FREERDP_SHADOW_MAC_POINTS=1: a Retina display is shared at its size in points, which
  * takes a quarter of the pixels, instead of at its full size in pixels */
 #define MAC_SHADOW_POINTS_ENV "FREERDP_SHADOW_MAC_POINTS"
@@ -379,8 +387,12 @@ static CGPoint mac_shadow_point(const macShadowSubsystem* mac, UINT16 x, UINT16 
 	const CGFloat scaleX = mac->bounds.size.width / (CGFloat)mac->width;
 	const CGFloat scaleY = mac->bounds.size.height / (CGFloat)mac->height;
 
-	return CGPointMake(mac->bounds.origin.x + inX * scaleX,
-	                   mac->bounds.origin.y + inY * scaleY);
+	/* To a pixel of the display, also in a scaled picture: WindowServer keeps the pointer on one. A
+	 * click a fraction of a pixel away counts as being elsewhere, and in a session that is not on
+	 * the screen it then goes to the upper left corner (mac_shadow_pointer_arrive). */
+	const double grid = (mac->displayScale > 0.0) ? mac->displayScale : 1.0;
+	return CGPointMake(mac->bounds.origin.x + floor(inX * scaleX * grid) / grid,
+	                   mac->bounds.origin.y + floor(inY * scaleY * grid) / grid);
 }
 
 static BOOL mac_shadow_in_margins(const macShadowSubsystem* mac, UINT16 x, UINT16 y)
@@ -797,7 +809,10 @@ static void mac_shadow_on_frame(void* context, CVPixelBufferRef frame, const CGR
 
 	for (size_t x = 0; x < count; x++)
 	{
-		const CGRect rect = CGRectIntegral(CGRectIntersection(dirty[x], frameRect));
+		/* scaling mixes neighbouring pixels: what changed reaches a little further */
+		const CGFloat reach = mac->scaled ? -2.0 : 0.0;
+		const CGRect rect =
+		    CGRectIntersection(CGRectIntegral(CGRectInset(dirty[x], reach, reach)), frameRect);
 		if (CGRectIsEmpty(rect))
 			continue;
 
@@ -969,9 +984,13 @@ static void mac_shadow_send_frame(macShadowSubsystem* mac)
 	EnterCriticalSection(&mac->frameLock);
 	CVPixelBufferRef frame = mac->frame;
 	if (frame)
+	{
 		CVPixelBufferRetain(frame);
-	(void)region16_copy(&region, &mac->pending);
-	region16_clear(&mac->pending);
+		(void)region16_copy(&region, &mac->pending);
+		/* without a frame it stays: a new stream's first frame doesn't always say that all of it
+		 * changed, and the whole screen asked for by mac_shadow_refresh must not get lost */
+		region16_clear(&mac->pending);
+	}
 	LeaveCriticalSection(&mac->frameLock);
 
 	if (!frame)
@@ -979,8 +998,9 @@ static void mac_shadow_send_frame(macShadowSubsystem* mac)
 
 	const UINT32 marginX = mac->marginX;
 	const UINT32 marginY = mac->marginY;
-	if ((CVPixelBufferGetWidth(frame) + 2ull * marginX != surface->width) ||
-	    (CVPixelBufferGetHeight(frame) + 2ull * marginY != surface->height))
+	if ((CVPixelBufferGetWidth(frame) != mac->width) ||
+	    (CVPixelBufferGetHeight(frame) != mac->height) ||
+	    (mac->surfaceWidth != surface->width) || (mac->surfaceHeight != surface->height))
 	{
 		/* the display mode changed: the frames fit again once the surface has followed it */
 		if (!mac->sizeWarned)
@@ -1267,8 +1287,23 @@ static BOOL mac_shadow_mode_prefer_hidpi(CGDisplayModeRef mode)
 	       ((CGDisplayModeGetWidth(mode) >= 1920) && (CGDisplayModeGetHeight(mode) >= 1080));
 }
 
+/* How far a desktop in this mode, scaled into a client of width x height, is from one made for
+ * it: how much larger or smaller everything gets (measured in points, which decide the size of
+ * text), what the margins take, and that a mode with a pixel per point gets blurred by scaling. */
+static double mac_shadow_mode_distance(CGDisplayModeRef mode, UINT32 width, UINT32 height)
+{
+	const double scaleX = (double)width / (double)MAX(CGDisplayModeGetWidth(mode), 1);
+	const double scaleY = (double)height / (double)MAX(CGDisplayModeGetHeight(mode), 1);
+	const double scale = log(MIN(scaleX, scaleY));
+	const double margins = fabs(log(scaleX / scaleY));
+	double blur = 0.0;
+	if (!mac_shadow_mode_hidpi(mode) && (fabs(scale) > 0.01))
+		blur = (scale > 0.0) ? 0.2 : 0.1; /* larger is worse: there is also less room */
+	return fabs(scale) + 2.0 * margins + blur;
+}
+
 /* Whether mode a suits a client of width x height better than mode b: shared at the
- * same size, else the largest that fits in it, else the smallest; then HiDPI or not
+ * same size, else the closest (mac_shadow_mode_distance); then HiDPI or not
  * (mac_shadow_mode_prefer_hidpi); then the refresh rate the display has now */
 static BOOL mac_shadow_mode_better(CGDisplayModeRef a, CGDisplayModeRef b, UINT32 width,
                                    UINT32 height, double refresh)
@@ -1288,15 +1323,13 @@ static BOOL mac_shadow_mode_better(CGDisplayModeRef a, CGDisplayModeRef b, UINT3
 	if (aExact != bExact)
 		return aExact;
 
-	const BOOL aFits = (aw <= width) && (ah <= height);
-	const BOOL bFits = (bw <= width) && (bh <= height);
-	if (aFits != bFits)
-		return aFits;
-
-	const size_t aArea = aw * ah;
-	const size_t bArea = bw * bh;
-	if (aArea != bArea)
-		return aFits ? (aArea > bArea) : (aArea < bArea);
+	if (!aExact)
+	{
+		const double aDistance = mac_shadow_mode_distance(a, width, height);
+		const double bDistance = mac_shadow_mode_distance(b, width, height);
+		if (fabs(aDistance - bDistance) > 0.0001)
+			return aDistance < bDistance;
+	}
 
 	const BOOL aHiDPI = mac_shadow_mode_hidpi(a);
 	const BOOL bHiDPI = mac_shadow_mode_hidpi(b);
@@ -1359,7 +1392,7 @@ static BOOL mac_shadow_mode_set(CGDirectDisplayID display, CGDisplayModeRef mode
 	return CGCompleteDisplayConfiguration(config, kCGConfigureForAppOnly) == kCGErrorSuccess;
 }
 
-static void mac_shadow_shape_follow(macShadowSubsystem* mac, UINT32 width, UINT32 height);
+static void mac_shadow_shape_follow(macShadowSubsystem* mac, BOOL* lost);
 
 /* Subsystem thread: the display shared takes the mode that suits a client of
  * width x height, and the surface and the clients its size */
@@ -1478,16 +1511,18 @@ static void mac_shadow_subsystem_process_message(macShadowSubsystem* mac, wMessa
 			break;
 
 		case MAC_SHADOW_MSG_CLIENT_SIZE:
-			if (mac->resize)
-				mac_shadow_mode_follow(mac, (UINT32)(size_t)message->wParam,
-				                       (UINT32)(size_t)message->lParam, lost);
-			mac_shadow_shape_follow(mac, (UINT32)(size_t)message->wParam,
-			                        (UINT32)(size_t)message->lParam);
+			/* first the shape: a new mode then makes the picture for it at once */
+			mac->shapeWidth = (UINT32)(size_t)message->wParam;
+			mac->shapeHeight = (UINT32)(size_t)message->lParam;
+			if (mac->resize && !(mac->resizeBackground && mac_capture_on_console()))
+				mac_shadow_mode_follow(mac, mac->shapeWidth, mac->shapeHeight, lost);
+			mac_shadow_shape_follow(mac, lost);
 			(void)InterlockedExchange(&mac->sizeHandled, (LONG)(size_t)message->context);
 			break;
 
 		case MAC_SHADOW_MSG_RESTORE_MODE:
-			mac_shadow_mode_restore(mac, lost);
+			if (!mac->resizeBackground || mac_capture_on_console())
+				mac_shadow_mode_restore(mac, lost);
 			break;
 
 		default:
@@ -1542,33 +1577,50 @@ static void mac_shadow_set_virtual_screen(rdpShadowSubsystem* subsystem, UINT32 
 	virtualScreen->flags = 1;
 }
 
-/* Subsystem thread: the margins for the display shared and the shape of the client. The monitor
- * that the surface is made for includes them. */
-static void mac_shadow_set_margins(macShadowSubsystem* mac)
+/* Subsystem thread, or before it starts: the size of the picture and of the surface around it, for
+ * the display shared and the size of the client. The surface has exactly the size the client asked
+ * for: Microsoft's client no longer scales the picture to its window after the desktop took any
+ * other size. The monitor that the surface is made for has that size too. */
+static void mac_shadow_fit(macShadowSubsystem* mac)
 {
 	WINPR_ASSERT(mac);
-	const UINT64 max = 8192; /* what clients take as a desktop */
 	rdpShadowSubsystem* subsystem = &mac->common;
-	UINT64 x = 0;
-	UINT64 y = 0;
+	const UINT32 fromWidth = mac->displayWidth;
+	const UINT32 fromHeight = mac->displayHeight;
+	UINT32 width = fromWidth;
+	UINT32 height = fromHeight;
+	mac->surfaceWidth = fromWidth;
+	mac->surfaceHeight = fromHeight;
 
 	if (mac->follow && (subsystem->numMonitors == 1) && (mac->shapeWidth > 0) &&
-	    (mac->shapeHeight > 0))
+	    (mac->shapeHeight > 0) && (fromWidth > 0) && (fromHeight > 0))
 	{
-		const UINT64 wide = MIN(max, 1ull * mac->height * mac->shapeWidth / mac->shapeHeight);
-		const UINT64 high = MIN(max, 1ull * mac->width * mac->shapeHeight / mac->shapeWidth);
-		/* a difference that nobody sees isn't worth a margin */
-		if (wide > mac->width + mac->width / 100)
-			x = (wide - mac->width) / 2;
-		else if (high > mac->height + mac->height / 100)
-			y = (high - mac->height) / 2;
+		mac->surfaceWidth = MIN(MAX(mac->shapeWidth, MAC_SHADOW_SIZE_MIN), MAC_SHADOW_SIZE_MAX);
+		mac->surfaceHeight = MIN(MAX(mac->shapeHeight, MAC_SHADOW_SIZE_MIN), MAC_SHADOW_SIZE_MAX);
+		const double scale = MIN((double)mac->surfaceWidth / fromWidth,
+		                         (double)mac->surfaceHeight / fromHeight);
+		width = MAX(1, MIN(mac->surfaceWidth, (UINT32)lround(scale * fromWidth)));
+		height = MAX(1, MIN(mac->surfaceHeight, (UINT32)lround(scale * fromHeight)));
+		/* a margin of a pixel or two is only a line at the edge */
+		if (mac->surfaceWidth - width <= 2)
+			width = mac->surfaceWidth;
+		if (mac->surfaceHeight - height <= 2)
+			height = mac->surfaceHeight;
 	}
-	mac->marginX = (UINT32)x;
-	mac->marginY = (UINT32)y;
+
+	mac->width = width;
+	mac->height = height;
+	mac->scaled = (width != fromWidth) || (height != fromHeight);
+	mac->marginX = (mac->surfaceWidth - width) / 2;
+	mac->marginY = (mac->surfaceHeight - height) / 2;
+	mac->pixelScale = (mac->bounds.size.width > 0.0) ? (double)width / mac->bounds.size.width : 1.0;
+	mac->config.display = mac->display;
+	mac->config.width = width;
+	mac->config.height = height;
 
 	MONITOR_DEF* monitor = &subsystem->monitors[subsystem->selectedMonitor];
-	monitor->right = monitor->left + (INT32)(mac->width + 2 * mac->marginX) - 1;
-	monitor->bottom = monitor->top + (INT32)(mac->height + 2 * mac->marginY) - 1;
+	monitor->right = monitor->left + (INT32)mac->surfaceWidth - 1;
+	monitor->bottom = monitor->top + (INT32)mac->surfaceHeight - 1;
 	mac_shadow_set_virtual_screen(subsystem, subsystem->numMonitors);
 }
 
@@ -1591,24 +1643,47 @@ static void mac_shadow_resize_surface(macShadowSubsystem* mac)
 	LeaveCriticalSection(&surface->lock);
 }
 
-/* Subsystem thread: the client whose size counts has a window or screen of width x height */
-static void mac_shadow_shape_follow(macShadowSubsystem* mac, UINT32 width, UINT32 height)
+/* Subsystem thread: the picture and the surface get new sizes, and the capture starts again */
+static void mac_shadow_picture_changed(macShadowSubsystem* mac, BOOL* lost)
 {
 	WINPR_ASSERT(mac);
-	const UINT32 oldX = mac->marginX;
-	const UINT32 oldY = mac->marginY;
+	WINPR_ASSERT(lost);
 
-	mac->shapeWidth = width;
-	mac->shapeHeight = height;
-	mac_shadow_set_margins(mac);
-	if ((mac->marginX == oldX) && (mac->marginY == oldY))
-		return;
+	mac_capture_stop(mac->capture);
+	mac_capture_free(mac->capture);
+	mac->capture = nullptr;
 
-	WLog_INFO(TAG, "margins of %" PRIu32 " and %" PRIu32 " pixels for a %" PRIu32 "x%" PRIu32 " client",
-	          mac->marginX, mac->marginY, width, height);
+	mac_shadow_fit(mac);
+	WLog_INFO(TAG,
+	          "a picture of %" PRIu32 "x%" PRIu32 " of the %" PRIu32 "x%" PRIu32
+	          " display, in a desktop of %" PRIu32 "x%" PRIu32,
+	          mac->width, mac->height, mac->displayWidth, mac->displayHeight, mac->surfaceWidth,
+	          mac->surfaceHeight);
+
+	/* a frame of the old size is no use any more */
+	EnterCriticalSection(&mac->frameLock);
+	if (mac->frame)
+		CVPixelBufferRelease(mac->frame);
+	mac->frame = nullptr;
+	region16_clear(&mac->pending);
+	LeaveCriticalSection(&mac->frameLock);
 	mac->sizeWarned = FALSE;
+
 	mac_shadow_resize_surface(mac);
-	mac_shadow_refresh(mac);
+
+	/* tried again every second if this fails */
+	*lost = !mac_shadow_capture_restart(mac);
+}
+
+/* Subsystem thread: the picture gets the size of the client, unless it has it already */
+static void mac_shadow_shape_follow(macShadowSubsystem* mac, BOOL* lost)
+{
+	WINPR_ASSERT(mac);
+	const UINT32 before[] = { mac->width, mac->height, mac->surfaceWidth, mac->surfaceHeight };
+	mac_shadow_fit(mac);
+	const UINT32 after[] = { mac->width, mac->height, mac->surfaceWidth, mac->surfaceHeight };
+	if (memcmp(before, after, sizeof(before)) != 0)
+		mac_shadow_picture_changed(mac, lost);
 }
 
 /* The displays changed: the surface takes the new size of the display shared,
@@ -1643,38 +1718,18 @@ static void mac_shadow_displays_changed(macShadowSubsystem* mac, BOOL* lost)
 	WLog_INFO(TAG,
 	          "the displays changed: sharing display %" PRIu32 " (%" PRIu32 " of %" PRIu32
 	          "), %" PRIu32 "x%" PRIu32 " (was %" PRIu32 "x%" PRIu32 ")",
-	          ids[selected], selected, count, width, height, mac->width, mac->height);
-
-	mac_capture_stop(mac->capture);
-	mac_capture_free(mac->capture);
-	mac->capture = nullptr;
+	          ids[selected], selected, count, width, height, mac->displayWidth,
+	          mac->displayHeight);
 
 	memcpy(subsystem->monitors, monitors, sizeof(MONITOR_DEF) * count);
 	subsystem->numMonitors = count;
 	subsystem->selectedMonitor = selected;
 	mac->display = ids[selected];
 	mac->bounds = bounds[selected];
-	mac->pixelScale = scales[selected];
-	mac->width = width;
-	mac->height = height;
-	mac->config.display = mac->display;
-	mac->config.width = width;
-	mac->config.height = height;
-	mac_shadow_set_margins(mac);
-
-	/* a frame of the old size is no use any more */
-	EnterCriticalSection(&mac->frameLock);
-	if (mac->frame)
-		CVPixelBufferRelease(mac->frame);
-	mac->frame = nullptr;
-	region16_clear(&mac->pending);
-	LeaveCriticalSection(&mac->frameLock);
-	mac->sizeWarned = FALSE;
-
-	mac_shadow_resize_surface(mac);
-
-	/* tried again every second if this fails */
-	*lost = !mac_shadow_capture_restart(mac);
+	mac->displayScale = scales[selected];
+	mac->displayWidth = width;
+	mac->displayHeight = height;
+	mac_shadow_picture_changed(mac, lost);
 }
 
 static void mac_shadow_check_displays(macShadowSubsystem* mac, UINT64 now, BOOL* lost)
@@ -1691,7 +1746,7 @@ static void mac_shadow_check_displays(macShadowSubsystem* mac, UINT64 now, BOOL*
 	/* a switch between HiDPI and not can leave the size in points as it is. A display
 	 * without a mode now (it turned off) has not changed. */
 	const double scale = mac_shadow_pixel_scale(mac->display);
-	const BOOL sameScale = (scale <= 0.0) || (fabs(scale - mac->pixelScale) < 0.001);
+	const BOOL sameScale = (scale <= 0.0) || (fabs(scale - mac->displayScale) < 0.001);
 	if ((CGGetActiveDisplayList(0, nullptr, &count) != kCGErrorSuccess) ||
 	    ((count == mac->common.numMonitors) && CGRectEqualToRect(bounds, mac->bounds) && sameScale))
 		return;
@@ -1841,13 +1896,12 @@ static int mac_shadow_subsystem_init(rdpShadowSubsystem* subsystem)
 	const MONITOR_DEF* monitor = &subsystem->monitors[subsystem->selectedMonitor];
 	mac->display = ids[subsystem->selectedMonitor];
 	mac->bounds = bounds[subsystem->selectedMonitor];
-	mac->pixelScale = scales[subsystem->selectedMonitor];
+	mac->displayScale = scales[subsystem->selectedMonitor];
 	/* the surface has the size of the display in pixels, or in points when asked to
 	 * (MAC_SHADOW_POINTS_ENV): ScreenCaptureKit scales the picture to it */
-	mac->width = (UINT32)(monitor->right - monitor->left + 1);
-	mac->height = (UINT32)(monitor->bottom - monitor->top + 1);
-
-	mac_shadow_set_virtual_screen(subsystem, count);
+	mac->displayWidth = (UINT32)(monitor->right - monitor->left + 1);
+	mac->displayHeight = (UINT32)(monitor->bottom - monitor->top + 1);
+	mac_shadow_fit(mac);
 
 	/* the frames never carry the cursor (ScreenCaptureKit leaves it out): the
 	 * clients draw it, from the shapes the server sends. Without this the
@@ -1868,23 +1922,23 @@ static int mac_shadow_subsystem_init(rdpShadowSubsystem* subsystem)
 	(void)mac_shadow_check_input_access();
 
 	{
+		// NOLINTNEXTLINE(concurrency-mt-unsafe)
+		const char* resize = getenv(MAC_SHADOW_RESIZE_ENV);
 		mac->resize = mac_shadow_env_enabled(MAC_SHADOW_RESIZE_ENV);
-		if (mac->resize && subsystem->server && subsystem->server->shareSubRect)
+		mac->resizeBackground = resize && (strcmp(resize, MAC_SHADOW_RESIZE_BACKGROUND) == 0);
+		mac->follow = subsystem->server && !subsystem->server->shareSubRect;
+		if (mac->resize && !mac->follow)
 		{
 			WLog_WARN(TAG, "%s: a part of the screen is shared, the display keeps its size",
 			          MAC_SHADOW_RESIZE_ENV);
 			mac->resize = FALSE;
 		}
-		mac->follow = subsystem->server && !subsystem->server->shareSubRect;
-		if (mac->resize)
-		{
-			/* a client can also ask for another size later (Display Control). Without the
-			 * resize that is ignored: Microsoft's client stops scaling the picture to its
-			 * window when the desktop changes to another size than the one it asked for */
+		/* a client can also ask for another size later (Display Control) */
+		if (mac->follow)
 			subsystem->ClientResize = mac_shadow_client_resize;
-			WLog_INFO(TAG, "the display takes the size of the client, and its own again when "
-			               "the last one has left");
-		}
+		if (mac->resize)
+			WLog_INFO(TAG, "the display takes the mode closest to the size of the client%s",
+			          mac->resizeBackground ? " while the session is in the background" : "");
 	}
 
 	const BOOL audio = mac_shadow_audio_init(mac);
