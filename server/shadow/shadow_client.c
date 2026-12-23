@@ -2971,6 +2971,14 @@ static BOOL shadow_client_send_surface_update(rdpShadowClient* client, SHADOW_GF
 	{
 		if (pStatus->gfxOpened && client->areGfxCapsReady)
 		{
+			/* The display became smaller and the client is not told yet: a frame of its size would
+			 * be read past the end of the surface. The whole screen goes when it is told. */
+			if ((freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth) >
+			     (UINT32)(surfaceRect.right - surfaceRect.left)) ||
+			    (freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight) >
+			     (UINT32)(surfaceRect.bottom - surfaceRect.top)))
+				goto out;
+
 			/* Only codecs that need constant full-frame dimensions (SPS/PPS
 			 * bind the resolution, AV1 the sequence header) must encode the
 			 * whole desktop. rfx and progressive interpret nWidth/nHeight as

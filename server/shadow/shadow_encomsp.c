@@ -115,9 +115,10 @@ encomsp_change_participant_control_level(EncomspServerContext* context,
 
 	if (inLobby != client->inLobby)
 	{
+		/* first the picture, then the reset: a frame in between must not count as shown */
+		client->inLobby = inLobby;
 		if (shadow_encoder_reset(client->encoder) < 0)
 			return ERROR_NOT_READY;
-		client->inLobby = inLobby;
 	}
 
 	return CHANNEL_RC_OK;
