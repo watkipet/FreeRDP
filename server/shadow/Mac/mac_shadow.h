@@ -147,6 +147,9 @@ struct mac_shadow_subsystem
 	BOOL resizeBackground; /* only while the session is not the one on the screen */
 	BOOL onConsole;        /* it was, at the last look */
 	UINT64 consoleNext;
+	BOOL displaysSet;  /* one of several displays was made the only desktop */
+	UINT64 followNext; /* when to do that again if it came undone */
+	BOOL large;        /* the client whose size counts shows everything large */
 	/* the picture has the size of the client: the one below, 0 before the first client */
 	BOOL follow;
 	UINT32 shapeWidth;

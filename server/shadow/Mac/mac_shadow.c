@@ -82,6 +82,8 @@
  * same size, and nobody else sees it. */
 #define MAC_SHADOW_RESIZE_ENV "FREERDP_SHADOW_MAC_RESIZE"
 #define MAC_SHADOW_RESIZE_BACKGROUND "background"
+/* how often to try to make one desktop of several displays again */
+#define MAC_SHADOW_FOLLOW_MS 10000
 /* the sizes a client can ask for, as Display Control has them */
 #define MAC_SHADOW_SIZE_MIN 200
 #define MAC_SHADOW_SIZE_MAX 8192
@@ -1306,10 +1308,11 @@ static BOOL mac_shadow_mode_equal(CGDisplayModeRef a, CGDisplayModeRef b)
 /* Of two modes shared at the same size, whether the HiDPI one is better. Shared in
  * points it always is: it is drawn at twice the size, so text stays smooth. Shared in
  * pixels it leaves half the room each way, so only while that is still a full desktop:
- * a 1920x1080 client gets 1920x1080 points, not 960x540. */
-static BOOL mac_shadow_mode_prefer_hidpi(CGDisplayModeRef mode)
+ * a 1920x1080 client gets 1920x1080 points, not 960x540. Unless the client itself shows everything
+ * large (a scale of 150% or more in Windows). */
+static BOOL mac_shadow_mode_prefer_hidpi(CGDisplayModeRef mode, BOOL large)
 {
-	return mac_shadow_env_enabled(MAC_SHADOW_POINTS_ENV) ||
+	return large || mac_shadow_env_enabled(MAC_SHADOW_POINTS_ENV) ||
 	       ((CGDisplayModeGetWidth(mode) >= 1920) && (CGDisplayModeGetHeight(mode) >= 1080));
 }
 
@@ -1332,7 +1335,7 @@ static double mac_shadow_mode_distance(CGDisplayModeRef mode, UINT32 width, UINT
  * same size, else the closest (mac_shadow_mode_distance); then HiDPI or not
  * (mac_shadow_mode_prefer_hidpi); then the refresh rate the display has now */
 static BOOL mac_shadow_mode_better(CGDisplayModeRef a, CGDisplayModeRef b, UINT32 width,
-                                   UINT32 height, double refresh)
+                                   UINT32 height, double refresh, BOOL large)
 {
 	if (!b)
 		return TRUE;
@@ -1360,7 +1363,7 @@ static BOOL mac_shadow_mode_better(CGDisplayModeRef a, CGDisplayModeRef b, UINT3
 	const BOOL aHiDPI = mac_shadow_mode_hidpi(a);
 	const BOOL bHiDPI = mac_shadow_mode_hidpi(b);
 	if (aHiDPI != bHiDPI)
-		return mac_shadow_mode_prefer_hidpi(aHiDPI ? a : b) ? aHiDPI : bHiDPI;
+		return mac_shadow_mode_prefer_hidpi(aHiDPI ? a : b, large) ? aHiDPI : bHiDPI;
 
 	const BOOL aRefresh = fabs(CGDisplayModeGetRefreshRate(a) - refresh) < 0.5;
 	const BOOL bRefresh = fabs(CGDisplayModeGetRefreshRate(b) - refresh) < 0.5;
@@ -1370,7 +1373,7 @@ static BOOL mac_shadow_mode_better(CGDisplayModeRef a, CGDisplayModeRef b, UINT3
 /* the display's mode for a client of width x height, retained; nullptr when
  * the display has no mode for a desktop */
 static CGDisplayModeRef mac_shadow_mode_for(CGDirectDisplayID display, UINT32 width, UINT32 height,
-                                            CGDisplayModeRef current)
+                                            CGDisplayModeRef current, BOOL large)
 {
 	/* without this option the HiDPI modes are left out */
 	const void* keys[] = { kCGDisplayShowDuplicateLowResolutionModes };
@@ -1392,7 +1395,7 @@ static CGDisplayModeRef mac_shadow_mode_for(CGDirectDisplayID display, UINT32 wi
 		    WINPR_CAST_CONST_PTR_AWAY(CFArrayGetValueAtIndex(modes, x), CGDisplayModeRef);
 		if (!CGDisplayModeIsUsableForDesktopGUI(mode))
 			continue;
-		if (mac_shadow_mode_better(mode, best, width, height, refresh))
+		if (mac_shadow_mode_better(mode, best, width, height, refresh, large))
 			best = mode;
 	}
 
@@ -1420,6 +1423,7 @@ static BOOL mac_shadow_mode_set(CGDirectDisplayID display, CGDisplayModeRef mode
 
 static void mac_shadow_shape_follow(macShadowSubsystem* mac, BOOL* lost);
 static void mac_shadow_displays_changed(macShadowSubsystem* mac, BOOL* lost);
+static void mac_shadow_fit(macShadowSubsystem* mac);
 
 /* This display in this mode becomes the only desktop: the others mirror it. Both in one transaction,
  * or it takes the size of the one that was the desktop before. For this process only, as above. */
@@ -1464,13 +1468,13 @@ static BOOL mac_shadow_display_follow(macShadowSubsystem* mac, UINT32 width, UIN
 	/* the display shared now stays, unless another one is better */
 	CGDirectDisplayID display = mac->display;
 	CGDisplayModeRef current = CGDisplayCopyDisplayMode(display);
-	CGDisplayModeRef best = mac_shadow_mode_for(display, width, height, current);
+	CGDisplayModeRef best = mac_shadow_mode_for(display, width, height, current, mac->large);
 	const double refresh = current ? CGDisplayModeGetRefreshRate(current) : 0.0;
 	for (uint32_t x = 0; x < count; x++)
 	{
 		CGDisplayModeRef mode =
-		    (all[x] == mac->display) ? nullptr : mac_shadow_mode_for(all[x], width, height, current);
-		if (mode && mac_shadow_mode_better(mode, best, width, height, refresh))
+		    (all[x] == mac->display) ? nullptr : mac_shadow_mode_for(all[x], width, height, current, mac->large);
+		if (mode && mac_shadow_mode_better(mode, best, width, height, refresh, mac->large))
 		{
 			CGDisplayModeRef old = best;
 			best = mode;
@@ -1496,6 +1500,7 @@ static BOOL mac_shadow_display_follow(macShadowSubsystem* mac, UINT32 width, UIN
 			          display, count, CGDisplayModeGetWidth(best), CGDisplayModeGetHeight(best),
 			          mac_shadow_mode_hidpi(best) ? " HiDPI" : "", width, height);
 			mac->display = display;
+			mac->displaysSet = TRUE;
 			mac->displaysChecked = GetTickCount64();
 			mac_shadow_displays_changed(mac, lost);
 		}
@@ -1520,7 +1525,7 @@ static void mac_shadow_mode_follow(macShadowSubsystem* mac, UINT32 width, UINT32
 
 	const CGDirectDisplayID display = mac->display;
 	CGDisplayModeRef current = CGDisplayCopyDisplayMode(display);
-	CGDisplayModeRef mode = mac_shadow_mode_for(display, width, height, current);
+	CGDisplayModeRef mode = mac_shadow_mode_for(display, width, height, current, mac->large);
 	if (!current || !mode)
 	{
 		WLog_WARN(TAG, "display %" PRIu32 ": no mode for a %" PRIu32 "x%" PRIu32 " client", display,
@@ -1589,6 +1594,19 @@ static void mac_shadow_mode_restore(macShadowSubsystem* mac, BOOL* lost)
 {
 	WINPR_ASSERT(mac);
 
+	if (mac->displaysSet)
+	{
+		/* mirrors and modes both, see mac_shadow_display_follow */
+		CGRestorePermanentDisplayConfiguration();
+		mac->displaysSet = FALSE;
+		WLog_INFO(TAG, "the displays have their own modes again");
+		if (lost)
+		{
+			mac->displaysChecked = 0;
+			mac_shadow_check_displays(mac, GetTickCount64(), lost);
+		}
+	}
+
 	if (!mac->originalMode)
 		return;
 
@@ -1637,6 +1655,11 @@ static void mac_shadow_subsystem_process_message(macShadowSubsystem* mac, wMessa
 			/* first the shape: a new mode then makes the picture for it at once */
 			mac->shapeWidth = (UINT32)(size_t)message->wParam;
 			mac->shapeHeight = (UINT32)(size_t)message->lParam;
+			EnterCriticalSection(&mac->clientLock);
+			mac->large = mac->sizeClient &&
+			             (freerdp_settings_get_uint32(mac->sizeClient->context.settings,
+			                                          FreeRDP_DesktopScaleFactor) >= 150);
+			LeaveCriticalSection(&mac->clientLock);
 			if (mac->resize && !(mac->resizeBackground && mac_capture_on_console()))
 				mac_shadow_mode_follow(mac, mac->shapeWidth, mac->shapeHeight, lost);
 			mac_shadow_shape_follow(mac, lost);
@@ -1672,6 +1695,7 @@ static BOOL mac_shadow_capture_restart(macShadowSubsystem* mac)
 		return FALSE;
 
 	mac_capture_free(mac->capture);
+	(void)ResetEvent(mac->lostEvent); /* that was the old one */
 	mac->capture = mac_capture_new(&mac->config);
 	if (!mac->capture)
 		return FALSE;
@@ -1783,6 +1807,7 @@ static void mac_shadow_picture_changed(macShadowSubsystem* mac, BOOL* lost)
 	mac->capture = nullptr;
 
 	mac_shadow_fit(mac);
+	mac->pointerSent = CGPointMake(-1000000.0, -1000000.0); /* it was in the old picture */
 	WLog_INFO(TAG,
 	          "a picture of %" PRIu32 "x%" PRIu32 " of the %" PRIu32 "x%" PRIu32
 	          " display, in a desktop of %" PRIu32 "x%" PRIu32,
@@ -1844,6 +1869,21 @@ static void mac_shadow_displays_changed(macShadowSubsystem* mac, BOOL* lost)
 	const UINT32 width = WINPR_ASSERTING_INT_CAST(UINT32, monitor->right - monitor->left + 1);
 	const UINT32 height = WINPR_ASSERTING_INT_CAST(UINT32, monitor->bottom - monitor->top + 1);
 
+	/* displays that come and go beside the one shared change nothing for the clients */
+	const MONITOR_DEF* old = &subsystem->monitors[subsystem->selectedMonitor];
+	if (!*lost && mac->capture && (ids[selected] == mac->config.display) &&
+	    CGRectEqualToRect(bounds[selected], mac->bounds) && (width == mac->displayWidth) &&
+	    (height == mac->displayHeight) && (fabs(scales[selected] - mac->displayScale) < 0.001) &&
+	    (monitor->left == old->left) && (monitor->top == old->top))
+	{
+		WLog_INFO(TAG, "%" PRIu32 " displays now, the one shared is the same", count);
+		memcpy(subsystem->monitors, monitors, sizeof(MONITOR_DEF) * count);
+		subsystem->numMonitors = count;
+		subsystem->selectedMonitor = selected;
+		mac_shadow_fit(mac);
+		return;
+	}
+
 	WLog_INFO(TAG,
 	          "the displays changed: sharing display %" PRIu32 " (%" PRIu32 " of %" PRIu32
 	          "), %" PRIu32 "x%" PRIu32 " (was %" PRIu32 "x%" PRIu32 ")",
@@ -1871,6 +1911,19 @@ static void mac_shadow_check_displays(macShadowSubsystem* mac, UINT64 now, BOOL*
 	mac->displaysChecked = now;
 
 	uint32_t count = 0;
+	/* the displays of a session in the background fell apart again, e.g. when this server had to be
+	 * started again: windows could be on one that nobody sees */
+	if (mac->resize && mac->resizeBackground && (now >= mac->followNext) &&
+	    (CGGetActiveDisplayList(0, nullptr, &count) == kCGErrorSuccess) && (count > 1) &&
+	    !mac_capture_on_console())
+	{
+		mac->followNext = now + MAC_SHADOW_FOLLOW_MS;
+		const BOOL client = (mac->shapeWidth > 0) && (mac->shapeHeight > 0);
+		if (mac_shadow_display_follow(mac, client ? mac->shapeWidth : mac->displayWidth,
+		                              client ? mac->shapeHeight : mac->displayHeight, lost))
+			return;
+	}
+
 	const CGRect bounds = CGDisplayBounds(mac->display);
 	/* a switch between HiDPI and not can leave the size in points as it is. A display
 	 * without a mode now (it turned off) has not changed. */
@@ -2250,8 +2303,10 @@ static void mac_shadow_follow_client(macShadowSubsystem* mac, rdpShadowClient* c
 			height = (UINT32)monitor->height;
 		}
 	}
-	WLog_INFO(TAG, "a client connects with %" PRIu32 "x%" PRIu32 ", %" PRIu32 " monitor(s)", width,
-	          height, count);
+	WLog_INFO(TAG,
+	          "a client connects with %" PRIu32 "x%" PRIu32 ", %" PRIu32 " monitor(s), scale %" PRIu32
+	          "%%",
+	          width, height, count, freerdp_settings_get_uint32(settings, FreeRDP_DesktopScaleFactor));
 
 	mac_shadow_client_size(mac, client, width, height);
 	const LONG request = mac_shadow_request_size(mac, width, height);
