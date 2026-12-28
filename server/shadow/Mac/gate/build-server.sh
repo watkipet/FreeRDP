@@ -1,0 +1,18 @@
+#!/bin/bash
+# Builds the RDP server and the base library with Kerberos from this source tree. See README.md for what it needs first.
+set -euo pipefail
+cd "$(dirname "$0")"; . ./settings.sh; mkdir -p "$WORK"
+export PKG_CONFIG_LIBDIR=$DEPS/lib/pkgconfig
+COMMON=(-S "$FREERDP_SRC" -GNinja "-DCMAKE_MAKE_PROGRAM=$(command -v "$NINJA")" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
+ "-DCMAKE_PREFIX_PATH=$DEPS" "-DCMAKE_IGNORE_PREFIX_PATH=/opt/local;/usr/local;/opt/homebrew" "-DPKG_CONFIG_EXECUTABLE=$(command -v "$PKG_CONFIG")"
+ "-DOPENSSL_ROOT_DIR=$DEPS" -DOPENSSL_USE_STATIC_LIBS=ON -DWITH_CLIENT=OFF -DWITH_SAMPLE=OFF -DWITH_X11=OFF -DWITH_MANPAGES=OFF
+ -DWITH_FFMPEG=OFF -DWITH_SWSCALE=OFF -DCHANNEL_URBDRC=OFF -DWITH_CUPS=OFF -DWITH_FUSE=OFF
+ -DWITH_INTERNAL_RC4=ON -DWITH_INTERNAL_MD4=ON -DWITH_INTERNAL_MD5=ON)
+[ -f "$FREERDP_BUILD/build.ninja" ] || "$CMAKE" "${COMMON[@]}" -B "$FREERDP_BUILD" "-DCMAKE_INSTALL_PREFIX=$FREERDP_INSTALL" \
+ -DWITH_SERVER=ON -DWITH_SHADOW=ON -DWITH_PROXY=OFF -DWITH_PLATFORM_SERVER=OFF -DWITH_OPUS=ON -DWITH_APPLE_VIDEOTOOLBOX=ON -DWITH_KRB5=OFF
+"$CMAKE" --build "$FREERDP_BUILD"; "$CMAKE" --install "$FREERDP_BUILD" >/dev/null
+# only for rdp-kerberos: with Kerberos, without NTLM, static
+[ -f "$KRB5_BUILD/build.ninja" ] || "$CMAKE" "${COMMON[@]}" -B "$KRB5_BUILD" -DBUILD_SHARED_LIBS=OFF -DWITH_SERVER=OFF \
+ -DWITH_KRB5=ON "-DKRB5_ROOT_CONFIG=$KRB5/bin/krb5-config" -DWITH_KRB5_NO_NTLM_FALLBACK=ON
+"$CMAKE" --build "$KRB5_BUILD" --target winpr
+bash sign.sh

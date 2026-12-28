@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- In /Library/LaunchAgents: launchd runs this in every user's desktop session. rdp-session ends at
+     once for users who aren't in the group rdp-users, and runs the user's RDP server for the rest.
+     The notification lets rdp-greeter have it started at once: right after a login, launchd holds
+     back jobs that nobody asks for. -->
+<plist version="1.0"><dict>
+<key>Label</key><string>local.rdp-session</string>
+<key>ProgramArguments</key><array>
+<string>/usr/local/rdp-gate/bin/rdp-session</string></array>
+<!-- the server uses about 60 files for each client; the default limit is 256 -->
+<key>SoftResourceLimits</key><dict><key>NumberOfFiles</key><integer>1024</integer></dict>
+<key>LimitLoadToSessionType</key><string>Aqua</string>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+<key>LaunchEvents</key><dict><key>com.apple.notifyd.matching</key><dict>
+<key>knock</key><dict><key>Notification</key><string>local.rdp-gate.knock</string></dict></dict></dict>
+</dict></plist>

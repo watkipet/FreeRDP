@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- caffeinate -i keeps the Mac (not its display) awake while the gate runs: a sleeping Mac answers
+     late or not at all, and has lost its domain for some seconds after it wakes. -->
+<plist version="1.0"><dict>
+<key>Label</key><string>local.rdp-gate</string>
+<key>UserName</key><string>_rdpgate</string>
+<key>GroupName</key><string>_rdpgate</string>
+<key>ProgramArguments</key><array>
+<string>/usr/bin/caffeinate</string><string>-i</string>
+<string>/usr/local/rdp-gate/bin/rdp-gate</string><string>3389,3390</string>
+<string>/usr/local/rdp-gate/etc</string><string>/var/db/rdp-gate</string>
+<string>/usr/local/rdp-gate/bin/rdp-greeter</string>
+<string>/usr/local/rdp-gate/bin/rdp-credssp</string><string>@REALM@</string></array>
+<key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
+<key>ProcessType</key><string>Interactive</string>
+<key>StandardOutPath</key><string>/Library/Logs/rdp-gate.log</string>
+<key>StandardErrorPath</key><string>/Library/Logs/rdp-gate.log</string>
+</dict></plist>

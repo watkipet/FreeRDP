@@ -1,0 +1,10 @@
+#!/bin/bash
+# Root, before the files are copied. Changes nothing: only stops an installation that could not work.
+N=_rdpgate; ID=461   # the number is also in local.rdp-kerberos.plist
+fail() { echo "rdp-gate: $*"; exit 1; }
+/usr/sbin/dsconfigad -show | grep -qi '^Active Directory Domain *= *@DOMAIN_RE@$' || fail "this Mac isn't joined to @DOMAIN@"
+dscl . -read /Groups/_keytabusers >/dev/null 2>&1 || fail "the group _keytabusers doesn't exist"
+u=$(dscl . -read /Users/$N UniqueID 2>/dev/null | awk '{print $2}')
+if [ -n "$u" ]; then [ "$u" = $ID ] || fail "the account $N exists with id $u, not $ID"
+elif dscl . -list /Users UniqueID | awk '{print $2}' | grep -qx $ID || dscl . -list /Groups PrimaryGroupID | awk '$1 != "'$N'" {print $2}' | grep -qx $ID; then fail "id $ID is taken by another account"; fi
+exit 0

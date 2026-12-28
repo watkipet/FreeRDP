@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Started for each login by rdp-credssp. The group _keytabusers may read /etc/krb5.keytab; 461 is
+     _rdpgate, the only account that may use the socket (rdp-kerberos checks that as well). -->
+<plist version="1.0"><dict>
+<key>Label</key><string>local.rdp-kerberos</string>
+<key>ProgramArguments</key><array><string>/usr/local/rdp-gate/bin/rdp-kerberos</string></array>
+<key>UserName</key><string>nobody</string>
+<key>GroupName</key><string>_keytabusers</string>
+<key>InitGroups</key><false/>
+<key>inetdCompatibility</key><dict><key>Wait</key><false/></dict>
+<key>Sockets</key><dict><key>Listeners</key><dict>
+<key>SockPathName</key><string>/var/run/rdp-kerberos.sock</string>
+<key>SockPathMode</key><integer>384</integer>
+<key>SockPathOwner</key><integer>461</integer></dict></dict>
+<key>StandardErrorPath</key><string>/dev/null</string>
+</dict></plist>

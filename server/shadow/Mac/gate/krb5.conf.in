@@ -1,0 +1,7 @@
+# for rdp-kerberos only
+[libdefaults]
+	default_realm = @REALM@
+	dns_lookup_kdc = true
+	dns_lookup_realm = false
+	rdns = false
+	default_ccache_name = MEMORY:rdp

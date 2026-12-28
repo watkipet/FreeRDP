@@ -1,0 +1,7 @@
+# the settings of one site, and what is built with them
+/site.conf
+/out/
+/pkg/work/
+/pkg/dist/
+*.pkg
+*.log

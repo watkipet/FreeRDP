@@ -1,0 +1,18 @@
+# Settings of one site. Copy this file to site.conf, which git ignores, and change it there.
+# build.sh and pkg/build-pkg.sh read it as shell script. Never put a password in it.
+
+# The Active Directory domain that the Macs are joined to: its DNS name, in lower case
+DOMAIN=example.com
+
+# Where things are on the Mac that builds. These are the defaults.
+#WORK=$HOME/rdp-gate-build               # everything below is in here
+#FREERDP_INSTALL=$WORK/install           # the server, built from this source tree
+#FREERDP_BUILD=$WORK/build
+#DEPS=$WORK/deps                         # static OpenSSL and Opus
+#KRB5=$WORK/deps-krb5                    # static MIT Kerberos
+#KRB5_BUILD=$WORK/build-krb5             # FreeRDP's base library with that Kerberos
+#SIGNING=$WORK/signing                   # the signing certificate: keep it, and keep it private
+#LICENSES=$WORK/licenses                 # OpenSSL.txt, MIT-Kerberos.txt, Opus.txt: go into the package
+#CMAKE=cmake
+#NINJA=ninja
+#PKG_CONFIG=pkg-config

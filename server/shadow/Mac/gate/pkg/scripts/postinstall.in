@@ -1,0 +1,61 @@
+#!/bin/bash
+# Root, after the files are in place: accounts, certificate, folders, then (re)starts the service. Safe to repeat.
+# An update keeps who may connect, the certificate and the privacy permissions. Output: /var/log/install.log
+set -euo pipefail; umask 022
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+D=/usr/local/rdp-gate; N=_rdpgate; ID=461; G=rdp-users
+A=/Library/LaunchAgents/local.rdp-session.plist
+
+# the gate's own account
+if ! dscl . -read /Groups/$N PrimaryGroupID >/dev/null 2>&1; then
+  dscl . -create /Groups/$N; dscl . -create /Groups/$N PrimaryGroupID $ID; dscl . -create /Groups/$N RealName "RDP gate"; dscl . -create /Groups/$N Password '*'
+fi
+if ! dscl . -read /Users/$N UniqueID >/dev/null 2>&1; then
+  dscl . -create /Users/$N; dscl . -create /Users/$N UniqueID $ID; dscl . -create /Users/$N PrimaryGroupID $ID; dscl . -create /Users/$N RealName "RDP gate"
+  dscl . -create /Users/$N UserShell /usr/bin/false; dscl . -create /Users/$N NFSHomeDirectory /var/empty; dscl . -create /Users/$N Password '*'; dscl . -create /Users/$N IsHidden 1
+fi
+
+# who may connect: nobody at first. Screen Sharing creates the sessions, so they need to be allowed there too.
+dseditgroup -o read $G >/dev/null 2>&1 || dseditgroup -o create -r "Remote desktop users" $G
+S=com.apple.access_screensharing   # doesn't exist when Screen Sharing is open to everyone
+if dseditgroup -o read $S >/dev/null 2>&1; then dseditgroup -o edit -a $G -t group $S; fi
+
+# The certificate has the name that people connect to: the Mac's name in the domain. Versions before 1.0.2 took
+# the local name, so replace that one. Nobody but this Mac vouches for it: with NLA, Kerberos shows who the Mac is.
+H=$(dsconfigad -show | awk -F' = ' '/^Computer Account/ {print $2}' | tr -d '$ ' | tr A-Z a-z).@DOMAIN@
+if [ ! -f $D/etc/server.key ] || ! /usr/bin/openssl x509 -in $D/etc/server.crt -noout -text 2>/dev/null | grep -qE "^ *DNS:${H//./\\.}\$"; then
+  T=$(mktemp -d); printf '[req]\ndistinguished_name=dn\nx509_extensions=e\nprompt=no\n[dn]\nCN=%s\n[e]\nsubjectAltName=DNS:%s\nbasicConstraints=critical,CA:false\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n' "$H" "$H" > $T/cnf
+  (umask 077; /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -config $T/cnf -keyout $T/key -out $T/crt 2>/dev/null)
+  mv -f $T/key $D/etc/server.key; mv -f $T/crt $D/etc/server.crt; rm -r $T; echo "new certificate for $H"
+fi
+chown root:$N $D/etc/server.key; chmod 640 $D/etc/server.key; chown root:wheel $D/etc/server.crt; chmod 644 $D/etc/server.crt
+mkdir -p /var/db/rdp-gate; chown $N:$N /var/db/rdp-gate; chmod 700 /var/db/rdp-gate
+# the users' servers put their sockets here; sticky, so that nobody can remove another's
+mkdir -p /var/db/rdp-sessions; chown root:wheel /var/db/rdp-sessions; chmod 1777 /var/db/rdp-sessions
+touch /Library/Logs/rdp-gate.log; chown $N:admin /Library/Logs/rdp-gate.log; chmod 640 /Library/Logs/rdp-gate.log
+# macOS publishes these services of the Mac in Active Directory, and removes all others. Windows asks for TERMSRV.
+K=$(dscl . -read /Computers/localhost KerberosServices 2>/dev/null || true)
+if ! grep -qw TERMSRV <<<"$K"; then
+  echo "$K" > $D/etc/KerberosServices.before
+  dscl . -append /Computers/localhost KerberosServices TERMSRV
+fi
+
+# Versions before 2026-12-28 added screens to the Mac, which could make WindowServer abort for everybody
+launchctl bootout system/local.rdp-screens 2>/dev/null || true
+rm -f /Library/LaunchDaemons/local.rdp-screens.plist /var/run/rdp-screens.sock /var/run/rdp-screens.lock $D/bin/rdp-screens $D/etc/users.conf
+
+# restart, with the new files
+load() { # DOMAIN LABEL PLIST
+  local n
+  launchctl bootout "$1/$2" 2>/dev/null || true
+  for n in 1 2 3 4 5 6 7 8; do launchctl bootstrap "$1" "$3" 2>/dev/null && return 0; sleep 1; done
+  launchctl print "$1/$2" >/dev/null 2>&1
+}
+r=0
+load system local.rdp-kerberos /Library/LaunchDaemons/local.rdp-kerberos.plist || { echo "rdp-gate: rdp-kerberos didn't start"; r=1; }
+load system local.rdp-gate /Library/LaunchDaemons/local.rdp-gate.plist || { echo "rdp-gate: rdp-gate didn't start"; r=1; }
+for i in $(ps -axo uid=,comm= | awk '$2 ~ /\/Finder$/ {print $1}' | sort -u); do
+  load gui/$i local.rdp-session $A || echo "rdp-gate: the server of user $i didn't start; it starts at the next login"
+done
+sleep 2; $D/check.sh || true
+exit $r

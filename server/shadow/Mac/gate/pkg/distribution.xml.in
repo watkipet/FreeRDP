@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+  <title>Remote desktop service</title>
+  <options customize="never" require-scripts="false" hostArchitectures="x86_64"/>
+  <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
+  <welcome file="welcome.html" mime-type="text/html"/>
+  <conclusion file="conclusion.html" mime-type="text/html"/>
+  <installation-check script="check()"/>
+  <script><![CDATA[
+function no(title, text) { my.result.title = title; my.result.message = text; my.result.type = 'Fatal'; return false; }
+function check() {
+  if (system.compareVersions(system.version.ProductVersion, '15.0') < 0)
+    return no('macOS 15 or later is needed', 'This Mac has macOS ' + system.version.ProductVersion + '.');
+  if (system.sysctl('hw.optional.arm64') == 1)
+    return no('This Mac has Apple silicon', 'The service is built and tested for Macs with an Intel processor only.');
+  if (!system.files.fileExistsAtPath('/etc/krb5.keytab'))
+    return no('This Mac is not in the domain', 'People log in with their domain account, so join the Mac to @DOMAIN@ first (System Settings > Users & Groups > Network account server).');
+  return true;
+}
+]]></script>
+  <choices-outline><line choice="all"/></choices-outline>
+  <choice id="all" title="Remote desktop service"><pkg-ref id="local.rdp-gate.pkg"/></choice>
+  <pkg-ref id="local.rdp-gate.pkg" version="@VERSION@" onConclusion="none">rdp-gate.pkg</pkg-ref>
+</installer-gui-script>
