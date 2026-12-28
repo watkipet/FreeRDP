@@ -60,6 +60,7 @@ struct mac_shadow_subsystem
 	UINT32 displayWidth;
 	UINT32 displayHeight;
 	double displayScale;
+	BOOL scaleUnknown; /* macOS didn't tell it: displayScale is 1.0 and asked for again */
 	/* the size of the picture of it, which is that of the captured frames: scaled to fit in the
 	 * surface, which has the size the client asked for (mac_shadow_fit). The margins to the left
 	 * and above are what centres it. All in pixels, and changed only on the subsystem thread. */
@@ -147,9 +148,7 @@ struct mac_shadow_subsystem
 	BOOL resizeBackground; /* only while the session is not the one on the screen */
 	BOOL onConsole;        /* it was, at the last look */
 	UINT64 consoleNext;
-	BOOL displaysSet;  /* one of several displays was made the only desktop */
-	UINT64 followNext; /* when to do that again if it came undone */
-	BOOL large;        /* the client whose size counts shows everything large */
+	BOOL large; /* the client whose size counts shows everything large */
 	/* the picture has the size of the client: the one below, 0 before the first client */
 	BOOL follow;
 	UINT32 shapeWidth;

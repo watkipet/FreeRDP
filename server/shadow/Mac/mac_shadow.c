@@ -17,9 +17,22 @@
  * limitations under the License.
  */
 
+#include <errno.h>
+#include <inttypes.h>
+#include <limits.h>
 #include <math.h>
+#include <poll.h>
 #include <pwd.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
+
+#include <crt_externs.h>
+#include <mach-o/dyld.h>
+#include <sys/wait.h>
 
 #include <winpr/assert.h>
 #include <winpr/cast.h>
@@ -82,8 +95,6 @@
  * same size, and nobody else sees it. */
 #define MAC_SHADOW_RESIZE_ENV "FREERDP_SHADOW_MAC_RESIZE"
 #define MAC_SHADOW_RESIZE_BACKGROUND "background"
-/* how often to try to make one desktop of several displays again */
-#define MAC_SHADOW_FOLLOW_MS 10000
 /* the sizes a client can ask for, as Display Control has them */
 #define MAC_SHADOW_SIZE_MIN 200
 #define MAC_SHADOW_SIZE_MAX 8192
@@ -205,10 +216,152 @@ static double mac_shadow_pixel_scale(CGDirectDisplayID display)
 	return ((points > 0) && (width > 0)) ? (double)width / (double)points : 0.0;
 }
 
+/* A process has modes only for the displays that its session had when it started. A session that comes
+ * to the screen of the Mac or leaves it gets another display, whose mode stays unknown for as long as
+ * the process runs, and nothing public makes macOS read it again. So a new process has to look: this
+ * program again, which prints the scale of a display and ends before main. The variable has the display
+ * and the process that asks, so that it does nothing anywhere else. */
+#define MAC_SHADOW_PRINT_SCALE_ENV "FREERDP_SHADOW_MAC_PRINT_SCALE"
+#define MAC_SHADOW_PRINT_SCALE_MS 2000
+/* how long to wait before asking again after a failure: twice as long each time */
+#define MAC_SHADOW_SCALE_MS 2000
+#define MAC_SHADOW_SCALE_MAX_MS 64000
+
+__attribute__((constructor)) static void mac_shadow_print_scale(void)
+{
+	const char* value = getenv(MAC_SHADOW_PRINT_SCALE_ENV);
+	CGDirectDisplayID display = 0;
+	int parent = 0;
+	if (!value || (sscanf(value, "%" SCNu32 " %d", &display, &parent) != 2) || (parent != getppid()))
+		return;
+	const double scale = mac_shadow_pixel_scale(display);
+	(void)dprintf(STDOUT_FILENO, "%.4f\n", scale);
+	_exit(0);
+}
+
+static double mac_shadow_pixel_scale_new_process(CGDirectDisplayID display)
+{
+	char path[PATH_MAX] = WINPR_C_ARRAY_INIT;
+	uint32_t size = sizeof(path);
+	if (_NSGetExecutablePath(path, &size) != 0)
+		return 0.0;
+
+	char** env = *_NSGetEnviron();
+	size_t count = 0;
+	while (env[count])
+		count++;
+	char** copy = calloc(count + 2, sizeof(char*));
+	if (!copy)
+		return 0.0;
+	char variable[64] = WINPR_C_ARRAY_INIT;
+	(void)snprintf(variable, sizeof(variable), "%s=%" PRIu32 " %d", MAC_SHADOW_PRINT_SCALE_ENV, display,
+	               getpid());
+	memcpy(copy, env, count * sizeof(char*));
+	copy[count] = variable;
+
+	int fds[2] = { -1, -1 };
+	if (pipe(fds) != 0)
+	{
+		free(copy);
+		return 0.0;
+	}
+
+	pid_t pid = -1;
+	char* argv[] = { path, nullptr };
+	posix_spawn_file_actions_t actions = nullptr;
+	posix_spawnattr_t attributes = nullptr;
+	(void)posix_spawn_file_actions_init(&actions);
+	(void)posix_spawn_file_actions_adddup2(&actions, fds[1], STDOUT_FILENO);
+	(void)posix_spawnattr_init(&attributes);
+	(void)posix_spawnattr_setflags(&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT);
+	const int error = posix_spawn(&pid, path, &actions, &attributes, argv, copy);
+	(void)posix_spawnattr_destroy(&attributes);
+	(void)posix_spawn_file_actions_destroy(&actions);
+	(void)close(fds[1]);
+	free(copy);
+
+	double scale = 0.0;
+	if (error == 0)
+	{
+		/* one short write, so one read has all of it */
+		char text[32] = WINPR_C_ARRAY_INIT;
+		struct pollfd ready = { .fd = fds[0], .events = POLLIN };
+		if ((poll(&ready, 1, MAC_SHADOW_PRINT_SCALE_MS) > 0) &&
+		    (read(fds[0], text, sizeof(text) - 1) > 0))
+			scale = strtod(text, nullptr);
+		(void)kill(pid, SIGKILL);
+		while ((waitpid(pid, nullptr, 0) < 0) && (errno == EINTR))
+			;
+	}
+	else
+		WLog_WARN(TAG, "cannot start %s to ask for a display: %s", path, strerror(error));
+	(void)close(fds[0]);
+	return scale;
+}
+
+/* What new processes said, for each display as long as its size in points stays the same */
+typedef struct
+{
+	CGDirectDisplayID display;
+	CGRect bounds;
+	double scale; /* 0 when not known yet */
+	UINT64 next;  /* when to ask again then */
+	UINT64 wait;
+} macShadowScale;
+
+static macShadowScale g_scales[MAC_SHADOW_MAX_DISPLAYS];
+
+/* The scale of the display, also when this process has no mode for it, 0 when it isn't known. Can take
+ * a while the first time. */
+static double mac_shadow_pixel_scale_ask(CGDirectDisplayID display)
+{
+	const double own = mac_shadow_pixel_scale(display);
+	if (own > 0.0)
+		return own;
+	if (mac_shadow_env_enabled(MAC_SHADOW_POINTS_ENV))
+		return 1.0;
+
+	macShadowScale* known = nullptr;
+	for (size_t x = 0; (x < ARRAYSIZE(g_scales)) && !known; x++)
+	{
+		if ((g_scales[x].display == display) || (g_scales[x].display == kCGNullDirectDisplay))
+			known = &g_scales[x];
+	}
+	if (!known)
+	{
+		memset(g_scales, 0, sizeof(g_scales));
+		known = &g_scales[0];
+	}
+	const CGRect bounds = CGDisplayBounds(display);
+	if ((known->display != display) || !CGRectEqualToRect(known->bounds, bounds))
+	{
+		const macShadowScale fresh = { .display = display,
+			                           .bounds = bounds,
+			                           .wait = MAC_SHADOW_SCALE_MS };
+		*known = fresh;
+	}
+	if ((known->scale > 0.0) || (GetTickCount64() < known->next) || CGDisplayIsAsleep(display))
+		return known->scale;
+
+	known->scale = mac_shadow_pixel_scale_new_process(display);
+	if (known->scale > 0.0)
+		WLog_INFO(TAG,
+		          "display %" PRIu32 " has no mode here, a new process has %.2f pixels per point",
+		          display, known->scale);
+	else
+	{
+		WLog_WARN(TAG, "display %" PRIu32 ": pixels per point unknown, next try in %" PRIu64 " s",
+		          display, known->wait / 1000);
+		known->next = GetTickCount64() + known->wait;
+		known->wait = MIN(known->wait * 2, MAC_SHADOW_SCALE_MAX_MS);
+	}
+	return known->scale;
+}
+
 /* The active displays, with their monitor rectangles in pixels and moved so that
  * the leftmost and topmost one start at 0 (the shadow surface cannot start
  * below 0); bounds are left in global display coordinates (points). scales are the
- * pixels per point of each. */
+ * pixels per point of each, 0 when macOS doesn't tell and 1 was taken. */
 static UINT32 mac_shadow_list_displays(MONITOR_DEF* monitors, CGDirectDisplayID* ids,
                                        CGRect* bounds, double* scales, UINT32 maxMonitors)
 {
@@ -230,8 +383,10 @@ static UINT32 mac_shadow_list_displays(MONITOR_DEF* monitors, CGDirectDisplayID*
 		minX = MIN(minX, rect.origin.x);
 		minY = MIN(minY, rect.origin.y);
 
-		const double scale = mac_shadow_pixel_scale(active[x]);
+		const double scale = mac_shadow_pixel_scale_ask(active[x]);
 		pixelScales[x] = (scale > 0.0) ? scale : 1.0;
+		if (scales)
+			scales[x] = scale;
 		maxScale = MAX(maxScale, pixelScales[x]);
 	}
 
@@ -252,8 +407,6 @@ static UINT32 mac_shadow_list_displays(MONITOR_DEF* monitors, CGDirectDisplayID*
 			ids[x] = active[x];
 		if (bounds)
 			bounds[x] = rect;
-		if (scales)
-			scales[x] = pixelScales[x];
 	}
 
 	return count;
@@ -1406,7 +1559,10 @@ static CGDisplayModeRef mac_shadow_mode_for(CGDirectDisplayID display, UINT32 wi
 }
 
 /* The mode is set for this process only: the system sets the display's own mode
- * again when the process ends, also when it crashes or is killed */
+ * again when the process ends, also when it crashes or is killed.
+ * Never make another display the main one of a session in the background: when that display is gone
+ * by the time the session was on the screen of the Mac and leaves it, macOS 15 finds no main display
+ * and WindowServer aborts, which ends the sessions of all users. */
 static BOOL mac_shadow_mode_set(CGDirectDisplayID display, CGDisplayModeRef mode)
 {
 	CGDisplayConfigRef config = nullptr;
@@ -1422,106 +1578,12 @@ static BOOL mac_shadow_mode_set(CGDirectDisplayID display, CGDisplayModeRef mode
 }
 
 static void mac_shadow_shape_follow(macShadowSubsystem* mac, BOOL* lost);
-static void mac_shadow_displays_changed(macShadowSubsystem* mac, BOOL* lost);
-static void mac_shadow_fit(macShadowSubsystem* mac);
-
-/* This display in this mode becomes the only desktop: the others mirror it. Both in one transaction,
- * or it takes the size of the one that was the desktop before. For this process only, as above. */
-static BOOL mac_shadow_display_set(CGDirectDisplayID display, CGDisplayModeRef mode,
-                                   const CGDirectDisplayID* all, UINT32 count)
-{
-	CGDisplayConfigRef config = nullptr;
-	if (CGBeginDisplayConfiguration(&config) != kCGErrorSuccess)
-		return FALSE;
-
-	CGError error = CGConfigureDisplayMirrorOfDisplay(config, display, kCGNullDirectDisplay);
-	if (error == kCGErrorSuccess)
-		error = CGConfigureDisplayWithDisplayMode(config, display, mode, nullptr);
-	for (UINT32 x = 0; (x < count) && (error == kCGErrorSuccess); x++)
-	{
-		if (all[x] != display)
-			error = CGConfigureDisplayMirrorOfDisplay(config, all[x], display);
-	}
-	if (error != kCGErrorSuccess)
-	{
-		(void)CGCancelDisplayConfiguration(config);
-		return FALSE;
-	}
-	return CGCompleteDisplayConfiguration(config, kCGConfigureForAppOnly) == kCGErrorSuccess;
-}
-
-/* Subsystem thread: a session in the background can have several displays, copies of those that the
- * Mac had when the session was created (rdp-screens adds some for that). Nobody can see more than
- * one, so the one with the best mode for a client of width x height becomes the only desktop.
- * @return FALSE when there is only one display, or it failed */
-static BOOL mac_shadow_display_follow(macShadowSubsystem* mac, UINT32 width, UINT32 height,
-                                      BOOL* lost)
-{
-	WINPR_ASSERT(mac);
-	CGDirectDisplayID all[MAC_SHADOW_MAX_DISPLAYS] = WINPR_C_ARRAY_INIT;
-	uint32_t count = 0;
-	uint32_t active = 0;
-	if ((CGGetOnlineDisplayList(ARRAYSIZE(all), all, &count) != kCGErrorSuccess) || (count < 2) ||
-	    (CGGetActiveDisplayList(0, nullptr, &active) != kCGErrorSuccess))
-		return FALSE;
-
-	/* the display shared now stays, unless another one is better */
-	CGDirectDisplayID display = mac->display;
-	CGDisplayModeRef current = CGDisplayCopyDisplayMode(display);
-	CGDisplayModeRef best = mac_shadow_mode_for(display, width, height, current, mac->large);
-	const double refresh = current ? CGDisplayModeGetRefreshRate(current) : 0.0;
-	for (uint32_t x = 0; x < count; x++)
-	{
-		CGDisplayModeRef mode =
-		    (all[x] == mac->display) ? nullptr : mac_shadow_mode_for(all[x], width, height, current, mac->large);
-		if (mode && mac_shadow_mode_better(mode, best, width, height, refresh, mac->large))
-		{
-			CGDisplayModeRef old = best;
-			best = mode;
-			mode = old;
-			display = all[x];
-		}
-		if (mode)
-			CGDisplayModeRelease(mode);
-	}
-
-	BOOL done = FALSE;
-	if (best && (active == 1) && (display == mac->display) && mac_shadow_mode_equal(best, current))
-		done = TRUE;
-	/* the session can have come to the screen since the caller looked */
-	else if (best && !mac_capture_on_console())
-	{
-		done = mac_shadow_display_set(display, best, all, count);
-		if (done)
-		{
-			WLog_INFO(TAG,
-			          "display %" PRIu32 " of %" PRIu32 ": %zux%zu%s for a %" PRIu32 "x%" PRIu32
-			          " client",
-			          display, count, CGDisplayModeGetWidth(best), CGDisplayModeGetHeight(best),
-			          mac_shadow_mode_hidpi(best) ? " HiDPI" : "", width, height);
-			mac->display = display;
-			mac->displaysSet = TRUE;
-			mac->displaysChecked = GetTickCount64();
-			mac_shadow_displays_changed(mac, lost);
-		}
-		else
-			WLog_WARN(TAG, "cannot make display %" PRIu32 " the desktop", display);
-	}
-	if (best)
-		CGDisplayModeRelease(best);
-	if (current)
-		CGDisplayModeRelease(current);
-	return done;
-}
 
 /* Subsystem thread: the display shared takes the mode that suits a client of
  * width x height, and the surface and the clients its size */
 static void mac_shadow_mode_follow(macShadowSubsystem* mac, UINT32 width, UINT32 height, BOOL* lost)
 {
 	WINPR_ASSERT(mac);
-
-	if (mac->resizeBackground && mac_shadow_display_follow(mac, width, height, lost))
-		return;
 
 	const CGDirectDisplayID display = mac->display;
 	CGDisplayModeRef current = CGDisplayCopyDisplayMode(display);
@@ -1593,19 +1655,6 @@ out:
 static void mac_shadow_mode_restore(macShadowSubsystem* mac, BOOL* lost)
 {
 	WINPR_ASSERT(mac);
-
-	if (mac->displaysSet)
-	{
-		/* mirrors and modes both, see mac_shadow_display_follow */
-		CGRestorePermanentDisplayConfiguration();
-		mac->displaysSet = FALSE;
-		WLog_INFO(TAG, "the displays have their own modes again");
-		if (lost)
-		{
-			mac->displaysChecked = 0;
-			mac_shadow_check_displays(mac, GetTickCount64(), lost);
-		}
-	}
 
 	if (!mac->originalMode)
 		return;
@@ -1865,9 +1914,14 @@ static void mac_shadow_displays_changed(macShadowSubsystem* mac, BOOL* lost)
 		if (ids[x] == mac->display)
 			selected = x; /* the same display if it is still there */
 	}
+	const BOOL scaleUnknown = scales[selected] <= 0.0;
+	if (scaleUnknown)
+		scales[selected] = 1.0;
 	const MONITOR_DEF* monitor = &monitors[selected];
 	const UINT32 width = WINPR_ASSERTING_INT_CAST(UINT32, monitor->right - monitor->left + 1);
 	const UINT32 height = WINPR_ASSERTING_INT_CAST(UINT32, monitor->bottom - monitor->top + 1);
+
+	mac->scaleUnknown = scaleUnknown;
 
 	/* displays that come and go beside the one shared change nothing for the clients */
 	const MONITOR_DEF* old = &subsystem->monitors[subsystem->selectedMonitor];
@@ -1910,27 +1964,40 @@ static void mac_shadow_check_displays(macShadowSubsystem* mac, UINT64 now, BOOL*
 		return;
 	mac->displaysChecked = now;
 
+	/* a session that comes to the screen of the Mac or leaves it gets another display, which can have
+	 * the size and scale of the one before */
+	CGDirectDisplayID active[MAC_SHADOW_MAX_DISPLAYS] = WINPR_C_ARRAY_INIT;
 	uint32_t count = 0;
-	/* the displays of a session in the background fell apart again, e.g. when this server had to be
-	 * started again: windows could be on one that nobody sees */
-	if (mac->resize && mac->resizeBackground && (now >= mac->followNext) &&
-	    (CGGetActiveDisplayList(0, nullptr, &count) == kCGErrorSuccess) && (count > 1) &&
-	    !mac_capture_on_console())
+	if (CGGetActiveDisplayList(ARRAYSIZE(active), active, &count) != kCGErrorSuccess)
+		return;
+	BOOL gone = TRUE;
+	for (uint32_t x = 0; x < count; x++)
 	{
-		mac->followNext = now + MAC_SHADOW_FOLLOW_MS;
-		const BOOL client = (mac->shapeWidth > 0) && (mac->shapeHeight > 0);
-		if (mac_shadow_display_follow(mac, client ? mac->shapeWidth : mac->displayWidth,
-		                              client ? mac->shapeHeight : mac->displayHeight, lost))
-			return;
+		if (active[x] == mac->display)
+			gone = FALSE;
+	}
+	if (gone)
+	{
+		const CGDirectDisplayID old = mac->display;
+		/* it may be another one, or have another mode, when it comes back */
+		memset(g_scales, 0, sizeof(g_scales));
+		mac_shadow_displays_changed(mac, lost);
+		/* the new one doesn't have the mode for the client yet */
+		if ((mac->display != old) && mac->resizeBackground && mac->resize && (mac->shapeWidth > 0) &&
+		    mac_shadow_has_clients(mac) && !mac_capture_on_console())
+			mac_shadow_mode_follow(mac, mac->shapeWidth, mac->shapeHeight, lost);
+		return;
 	}
 
 	const CGRect bounds = CGDisplayBounds(mac->display);
 	/* a switch between HiDPI and not can leave the size in points as it is. A display
 	 * without a mode now (it turned off) has not changed. */
-	const double scale = mac_shadow_pixel_scale(mac->display);
+	const double scale = mac->scaleUnknown ? mac_shadow_pixel_scale_ask(mac->display)
+	                                       : mac_shadow_pixel_scale(mac->display);
+	if (scale > 0.0)
+		mac->scaleUnknown = FALSE;
 	const BOOL sameScale = (scale <= 0.0) || (fabs(scale - mac->displayScale) < 0.001);
-	if ((CGGetActiveDisplayList(0, nullptr, &count) != kCGErrorSuccess) ||
-	    ((count == mac->common.numMonitors) && CGRectEqualToRect(bounds, mac->bounds) && sameScale))
+	if ((count == mac->common.numMonitors) && CGRectEqualToRect(bounds, mac->bounds) && sameScale)
 		return;
 
 	mac_shadow_displays_changed(mac, lost);
@@ -1950,6 +2017,8 @@ static void mac_shadow_console_follow(macShadowSubsystem* mac, UINT64 now, BOOL*
 		mac_shadow_mode_restore(mac, lost);
 	else if (mac->onConsole && mac->resize && (mac->shapeWidth > 0) && mac_shadow_has_clients(mac))
 	{
+		/* the session has another display now, not the one of the Mac */
+		mac_shadow_displays_changed(mac, lost);
 		mac_shadow_mode_follow(mac, mac->shapeWidth, mac->shapeHeight, lost);
 		mac_shadow_shape_follow(mac, lost);
 	}
@@ -1964,11 +2033,6 @@ static DWORD WINAPI mac_shadow_subsystem_thread(LPVOID arg)
 		                mac->lostEvent };
 	BOOL lost = FALSE;
 	UINT64 restart = 0;
-
-	/* one desktop from the start: windows opened before the first client must not be on another */
-	if (mac->resizeBackground && mac->resize && (mac->common.numMonitors > 1) &&
-	    !mac_capture_on_console())
-		(void)mac_shadow_display_follow(mac, mac->displayWidth, mac->displayHeight, &lost);
 
 	while (1)
 	{
@@ -2105,6 +2169,9 @@ static int mac_shadow_subsystem_init(rdpShadowSubsystem* subsystem)
 	mac->display = ids[subsystem->selectedMonitor];
 	mac->bounds = bounds[subsystem->selectedMonitor];
 	mac->displayScale = scales[subsystem->selectedMonitor];
+	mac->scaleUnknown = mac->displayScale <= 0.0;
+	if (mac->scaleUnknown)
+		mac->displayScale = 1.0;
 	/* the surface has the size of the display in pixels, or in points when asked to
 	 * (MAC_SHADOW_POINTS_ENV): ScreenCaptureKit scales the picture to it */
 	mac->displayWidth = (UINT32)(monitor->right - monitor->left + 1);
