@@ -610,14 +610,12 @@ static BOOL mac_shadow_pointer_is_at(CGPoint point)
 
 /* Gets the pointer to the place of a click or a turn of the wheel before that is posted.
  *
- * For each mouse event posted, WindowServer first warps the pointer to the event's place, limited
- * to the display areas in the session's own pointer record (CursorTrackingInfo). A new session's
- * record has no areas, and WindowServer fills in only that of the session on the screen
- * (update_displays_handler, macOS 15.8.3). In a session that was never there (fast user switching)
- * each warp therefore ends at the default, 10,10, also one with CGWarpMouseCursorPosition. Only a
- * move puts the pointer right again, a moment later. After a click it stays in the corner: a menu
- * bar then opens the Apple menu instead of the one clicked. Nothing goes wrong when the pointer is
- * at the place already, so a click needs a move there first, and that move must have arrived. */
+ * In a login session that was never on the console (fast user switching) macOS moves the pointer to
+ * 10,10 when a click is posted away from where the pointer is. CGWarpMouseCursorPosition ends there
+ * too, whatever the position (seen on macOS 15.8.3). Only a move puts the pointer right again, a
+ * moment later. After a click it stays in the corner: a menu bar then opens the Apple menu instead
+ * of the one clicked. Nothing goes wrong when the pointer is at the place already, so a click needs
+ * a move there first, and that move must have arrived. */
 static void mac_shadow_pointer_arrive(macShadowSubsystem* mac, CGPoint point)
 {
 	if (mac_shadow_pointer_is_at(point))
