@@ -27,6 +27,8 @@ codesign --verify --strict $D/bin/freerdp-shadow-cli
 # nothing private, and nothing that needs a library of the Mac it was built on
 [ -z "$(find $T -name '*.key' -o -name '*.crt' -o -name '*keychain*' -o -name '*.dSYM')" ]
 if otool -L $D/bin/* $D/lib/* | grep '^	' | grep -vE '^	(@rpath|@loader_path|/usr/lib|/System)/'; then echo "needs a library outside macOS"; exit 1; fi
+# The programs may only look for files where root alone can write: no folder of the user who built them
+if grep -rlF "$HOME/" $T; then echo "has a folder of $HOME compiled in: see DEPS and KRB5 in README.md"; exit 1; fi
 xattr -cr $T
 
 for f in preinstall postinstall; do fill scripts/$f.in > $W/scripts/$f; done; chmod 755 $W/scripts/*

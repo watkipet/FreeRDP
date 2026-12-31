@@ -6,7 +6,7 @@ DOMAIN=example.com
 
 # Where things are on the Mac that builds. These are the defaults.
 #WORK=$HOME/rdp-gate-build               # everything below is in here
-#FREERDP_INSTALL=$WORK/install           # the server, built from this source tree
+#FREERDP_INSTALL=$WORK/stage/usr/local/rdp-gate   # the server, built from this source tree
 #FREERDP_BUILD=$WORK/build
 #DEPS=$WORK/deps                         # static OpenSSL and Opus
 #KRB5=$WORK/deps-krb5                    # static MIT Kerberos

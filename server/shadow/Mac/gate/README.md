@@ -19,10 +19,13 @@ The comment at the top of each source file says how it works and what it trusts.
 - To run: an Intel Mac with macOS 15 or later, joined to the domain, with Screen Sharing switched on. A
   session can only be created while somebody is logged in at the Mac; the screen may be locked.
 - To build: Xcode's command line tools, CMake, Ninja, pkg-config, and these static libraries for macOS 15:
-  - OpenSSL 3.6 (`no-shared`) and Opus 1.6, installed in `DEPS`;
-  - MIT Kerberos 1.22 in `KRB5`, configured with `--enable-static --disable-shared --without-system-verto
+  - OpenSSL 3.6 (`no-shared --prefix=/usr/local/rdp-gate --openssldir=/usr/local/rdp-gate/ssl`) and Opus 1.6, in `DEPS`;
+  - MIT Kerberos 1.22 in `KRB5`, configured with `--prefix=/usr/local/rdp-gate --enable-static --disable-shared --without-system-verto
     --without-tls-impl --with-crypto-impl=builtin --disable-pkinit --disable-nls --sysconfdir=/usr/local/rdp-gate/etc`
     and `CFLAGS="-O2 -mmacosx-version-min=15.0 -fno-common"`.
+  OpenSSL and Kerberos look for modules and settings in the folder they were configured for, so that has to be one
+  that only root can write to. Install them with `make install DESTDIR=...`, move the result to `DEPS` and `KRB5`,
+  and set `prefix` in `bin/krb5-config` and `lib/pkgconfig/*.pc` to where it is.
 - Their licence texts in `LICENSES`, for the package.
 
 ## Build and install
