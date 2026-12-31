@@ -58,7 +58,8 @@ class RailWindowSystem
 
 	/** Style and title of a new window are known. @return redraw */
 	[[nodiscard]] virtual bool openWindow(railWindow& window, bool hidden) = 0;
-	/** @return redraw */
+	/** Must not disturb a local move. A window manager that decides where a maximized window is has
+	 *  to skip the move for these. @return redraw */
 	[[nodiscard]] virtual bool moveWindow(railWindow& window, const railRect& rect) = 0;
 	/** Draw an area, relative to the window, again. @return redraw */
 	[[nodiscard]] virtual bool updateArea(railWindow& window, const railRect& area) = 0;

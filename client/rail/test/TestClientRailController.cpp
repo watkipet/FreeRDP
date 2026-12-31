@@ -18,6 +18,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <freerdp/client.h>
@@ -44,6 +45,7 @@ namespace
 		std::string log;
 		int acquired = 0;
 		bool redraws = false;
+		railRect visible = {};
 		railRect area = { 0, 25, 1440, 800 };
 
 		FakeWindow& get(const railWindow& w) const
@@ -129,11 +131,13 @@ namespace
 		{
 			note("limits");
 		}
-		void updateVisibleRegion(railWindow&, INT32, INT32) override
+		void updateVisibleRegion(railWindow&, INT32 x, INT32 y) override
 		{
+			visible = { x, y, 0, 0 };
 		}
 		void clearVisibleRegion(railWindow&) override
 		{
+			note("clear");
 		}
 		void confirmMaximized(railWindow&) override
 		{
@@ -310,11 +314,71 @@ namespace
 		Fixture f;
 		f.open(4);
 		(void)f.system.takeLog();
-		CHECK(controller->paint(4, { 0, 0, 60, 60 }));
+		railWindow& window = f.system.windows.at(4)->state;
+		(void)controller->paintAcquired(window, { 0, 0, 60, 60 });
 		CHECK(f.system.takeLog() == "area 0,0 50x20;");
-		CHECK(controller->paint(4, { 500, 500, 600, 600 }));
+		CHECK(!controller->paintAcquired(window, { 500, 500, 600, 600 }));
 		CHECK(f.system.takeLog().empty());
-		CHECK(!controller->paint(5, { 0, 0, 60, 60 }));
+	}
+
+	void maximized()
+	{
+		Fixture f;
+		f.open(5);
+		WINDOW_STATE_ORDER state = {};
+		state.visibleOffsetX = 18;
+		state.visibleOffsetY = 48;
+		state.clientOffsetX = 20;
+		state.clientOffsetY = 70;
+		state.windowClientDeltaX = 10;
+		state.windowClientDeltaY = 30;
+		CHECK(f.window(5,
+		               WINDOW_ORDER_FIELD_VIS_OFFSET | WINDOW_ORDER_FIELD_CLIENT_AREA_OFFSET |
+		                   WINDOW_ORDER_FIELD_WND_CLIENT_DELTA,
+		               state));
+		CHECK((f.system.visible.x == 8) && (f.system.visible.y == 8));
+		(void)f.system.takeLog();
+
+		state.style = WS_VISIBLE | WS_CAPTION | WS_MAXIMIZE;
+		state.showState = WINDOW_SHOW_MAXIMIZED;
+		state.windowWidth = 1440;
+		state.windowHeight = 800;
+		/* as if some time had passed, or this would count as a burst of sizes */
+		f.system.windows.at(5)->state.lastWndSizeUpdate = 0;
+		CHECK(f.window(
+		    5, WINDOW_ORDER_FIELD_STYLE | WINDOW_ORDER_FIELD_SHOW | WINDOW_ORDER_FIELD_WND_SIZE,
+		    state));
+		CHECK(f.system.takeLog() == "limits;show 3;move 10,40 1440x800;clear;maximized;style;");
+	}
+
+	void messages()
+	{
+		Fixture f;
+		static RAIL_ACTIVATE_ORDER activated;
+		static RAIL_SYSCOMMAND_ORDER command;
+		f.rail.ClientActivate = [](RailClientContext*, const RAIL_ACTIVATE_ORDER* order) -> UINT
+		{
+			activated = *order;
+			return CHANNEL_RC_OK;
+		};
+		f.rail.ClientSystemCommand = [](RailClientContext*,
+		                                const RAIL_SYSCOMMAND_ORDER* order) -> UINT
+		{
+			command = *order;
+			return CHANNEL_RC_OK;
+		};
+		CHECK(controller->activate(7, true) && (activated.windowId == 7) && activated.enabled);
+		CHECK(controller->activate(7, false) && !activated.enabled);
+		CHECK(controller->systemCommand(7, SC_CLOSE) && (command.windowId == 7) &&
+		      (command.command == SC_CLOSE));
+		CHECK(!controller->systemCommand(UINT64{ 1 } << 32, SC_CLOSE));
+
+		f.open(7);
+		(void)f.system.takeLog();
+		RAIL_MINMAXINFO_ORDER limits = {};
+		limits.windowId = 7;
+		CHECK(f.rail.ServerMinMaxInfo(&f.rail, &limits) == CHANNEL_RC_OK);
+		CHECK(f.system.takeLog() == "limits;");
 	}
 
 	void desktop()
@@ -368,6 +432,16 @@ namespace
 		CHECK(f.system.takeLog() == "icon 2 11;icon 2 11;");
 		cached.cachedIcon.cacheId = 200;
 		CHECK(!f.orders.WindowCachedIcon(&f.client.context, &info, &cached));
+
+		/* never sent, so empty */
+		cached.cachedIcon = { 2, 0 };
+		CHECK(f.orders.WindowCachedIcon(&f.client.context, &info, &cached));
+		/* larger than its data */
+		icon.width = icon.height = 0xFFFF;
+		CHECK(!f.orders.WindowIcon(&f.client.context, &info, &order));
+		icon.width = 0;
+		CHECK(f.orders.WindowIcon(&f.client.context, &info, &order));
+		CHECK(f.system.takeLog().empty());
 	}
 } // namespace
 
@@ -376,6 +450,8 @@ int main()
 	lifeCycle();
 	userMoves();
 	content();
+	maximized();
+	messages();
 	desktop();
 	icons();
 	return 0;

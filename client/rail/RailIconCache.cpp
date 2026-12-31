@@ -17,12 +17,13 @@
 
 #include "RailIconCache.hpp"
 
+#include <utility>
+
 #include <freerdp/codec/color.h>
 
 RailIconCache::RailIconCache(const rdpSettings* settings)
     : _caches(freerdp_settings_get_uint32(settings, FreeRDP_RemoteAppNumIconCaches)),
-      _entriesPerCache(freerdp_settings_get_uint32(settings, FreeRDP_RemoteAppNumIconCacheEntries)),
-      _entries(size_t{ _caches } * _entriesPerCache)
+      _entriesPerCache(freerdp_settings_get_uint32(settings, FreeRDP_RemoteAppNumIconCacheEntries))
 {
 }
 
@@ -41,7 +42,7 @@ RailIcon* RailIconCache::slot(UINT32 cacheId, UINT32 cacheEntry)
 		return &_uncached;
 	if ((cacheId >= _caches) || (cacheEntry >= _entriesPerCache))
 		return nullptr;
-	return &_entries[size_t{ _entriesPerCache } * cacheId + cacheEntry];
+	return &_entries[UINT64{ _entriesPerCache } * cacheId + cacheEntry];
 }
 
 const RailIcon* RailIconCache::find(UINT32 cacheId, UINT32 cacheEntry)
@@ -57,7 +58,18 @@ const RailIcon* RailIconCache::store(const ICON_INFO& info)
 	    (info.cbColorTable > UINT16_MAX))
 		return nullptr;
 
-	std::vector<BYTE> bgra(size_t{ info.width } * info.height * 4);
+	const size_t pixels = size_t{ info.width } * info.height;
+	if (pixels == 0)
+	{
+		*icon = {};
+		return icon;
+	}
+	/* Every supported format has at least a byte per pixel. Check it before allocating memory for
+	 * the size the server claims. */
+	if (pixels > info.cbBitsColor)
+		return nullptr;
+
+	std::vector<BYTE> bgra(pixels * 4);
 	if (!freerdp_image_copy_from_icon_data(
 	        bgra.data(), PIXEL_FORMAT_BGRA32, 0, 0, 0, static_cast<UINT16>(info.width),
 	        static_cast<UINT16>(info.height), info.bitsColor, static_cast<UINT16>(info.cbBitsColor),

@@ -151,6 +151,7 @@ namespace
 		void activate(UINT32 id);
 		void sendState(const TestWindow& window, UINT32 flags);
 		void sendOrder();
+		void announceDesktop();
 		void mouse(UINT16 flags, UINT16 x, UINT16 y);
 		void key(UINT16 flags, UINT8 code);
 		void beginMove(TestWindow& window, UINT16 type, UINT16 x, UINT16 y);
@@ -595,6 +596,8 @@ namespace
 		open({ 1, "Test \xe2\x80\x93 One", { 120, 120, 720, 520 }, 0xFF4060A0, false });
 		open({ 2, "Test \xe2\x80\x93 Two", { 420, 320, 920, 670 }, 0xFF408040, false });
 		activate(2);
+		/* Windows does this again after a secure desktop: it must not start the program again. */
+		announceDesktop();
 	}
 
 	void Server::setRailCallbacks()
@@ -694,6 +697,18 @@ namespace
 		{ return CHANNEL_RC_OK; };
 	}
 
+	void Server::announceDesktop()
+	{
+		WINDOW_ORDER_INFO info = {};
+		info.fieldFlags = WINDOW_ORDER_TYPE_DESKTOP | WINDOW_ORDER_FIELD_DESKTOP_ARC_BEGAN |
+		                  WINDOW_ORDER_FIELD_DESKTOP_ARC_COMPLETED;
+		const MONITORED_DESKTOP_ORDER desktop = {};
+		rdpUpdate* update = _peer->context->update;
+		(void)update->BeginPaint(_peer->context);
+		(void)update->window->MonitoredDesktop(_peer->context, &info, &desktop);
+		(void)update->EndPaint(_peer->context);
+	}
+
 	void Server::startRail()
 	{
 		if (!WTSVirtualChannelManagerIsChannelJoined(_channels, RAIL_SVC_CHANNEL_NAME))
@@ -723,14 +738,7 @@ namespace
 		RAIL_HANDSHAKE_ORDER handshake = { 7601 };
 		(void)_rail->ServerHandshake(_rail, &handshake);
 
-		WINDOW_ORDER_INFO info = {};
-		info.fieldFlags = WINDOW_ORDER_TYPE_DESKTOP | WINDOW_ORDER_FIELD_DESKTOP_ARC_BEGAN |
-		                  WINDOW_ORDER_FIELD_DESKTOP_ARC_COMPLETED;
-		const MONITORED_DESKTOP_ORDER desktop = {};
-		rdpUpdate* update = _peer->context->update;
-		(void)update->BeginPaint(_peer->context);
-		(void)update->window->MonitoredDesktop(_peer->context, &info, &desktop);
-		(void)update->EndPaint(_peer->context);
+		announceDesktop();
 	}
 
 	void Server::startGraphics()
@@ -825,6 +833,8 @@ namespace
 		_peer->Activate = [](freerdp_peer* peer) -> BOOL
 		{
 			const rdpSettings* settings = peer->context->settings;
+			say("keyboard layout 0x%08" PRIx32,
+			    freerdp_settings_get_uint32(settings, FreeRDP_KeyboardLayout));
 			say("client %" PRIu32 "x%" PRIu32 " scale %" PRIu32,
 			    freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth),
 			    freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight),

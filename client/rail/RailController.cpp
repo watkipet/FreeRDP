@@ -247,19 +247,6 @@ bool RailController::paintAcquired(railWindow& window, const RECTANGLE_16& rect)
 	return rail_window_intersect(&local, &rect, &area) && _windowSystem.updateArea(window, area);
 }
 
-bool RailController::paint(UINT64 id, const RECTANGLE_16& rect)
-{
-	AcquiredWindow window(_windowSystem, id);
-	if (!window)
-		return false;
-	const UINT32 surfaceId = window->surfaceId;
-	const bool redraw = paintAcquired(*window, rect);
-	window.release();
-	if (redraw)
-		_windowSystem.redrawWindow(id, surfaceId);
-	return true;
-}
-
 /* --- window orders ---------------------------------------------------------------------------- */
 
 bool RailController::windowOrder(const WINDOW_ORDER_INFO& info, const WINDOW_STATE_ORDER& state)
@@ -384,6 +371,9 @@ bool RailController::windowIcon(const WINDOW_ORDER_INFO& info, const RailIcon* i
 		WLog_WARN(TAG, "invalid icon for window 0x%08" PRIx32, info.windowId);
 		return false;
 	}
+	/* An empty icon is valid, but there is nothing to show. */
+	if (icon->bgra.empty())
+		return true;
 	_windowSystem.setIcon(*window, *icon, (info.fieldFlags & WINDOW_ORDER_STATE_NEW) != 0);
 	return true;
 }

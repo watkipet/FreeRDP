@@ -17,8 +17,11 @@
 
 #pragma once
 
+#include <exception>
+
 #include <freerdp/client/rail.h>
 #include <freerdp/freerdp.h>
+#include <freerdp/log.h>
 #include <freerdp/update.h>
 
 #include "RailIconCache.hpp"
@@ -62,9 +65,8 @@ class RailController
 
 	/* --- content --- */
 
-	/** An area of the remote desktop changed: draw the part of it that lies in the window. */
-	[[nodiscard]] bool paint(UINT64 id, const RECTANGLE_16& rect);
-	/** The same with a window the caller has acquired. @return redraw */
+	/** An area of the remote desktop changed: draw the part of it that lies in a window the caller
+	 *  has acquired. @return redraw */
 	[[nodiscard]] bool paintAcquired(railWindow& window, const RECTANGLE_16& rect);
 
   private:
@@ -100,53 +102,64 @@ class RailController
 
 template <RailController* (*Find)(rdpContext*)> struct RailController::Orders
 {
+	/** The caller is C code: an exception, such as std::bad_alloc, must not get there. */
+	template <typename Handler> static BOOL handle(rdpContext* context, Handler handler)
+	{
+		auto* controller = Find(context);
+		if (!controller)
+			return FALSE;
+		try
+		{
+			return handler(*controller);
+		}
+		catch (const std::exception& e)
+		{
+			WLog_ERR(CLIENT_TAG("rail"), "window order failed: %s", e.what());
+			return FALSE;
+		}
+	}
+
 	static BOOL window(rdpContext* context, const WINDOW_ORDER_INFO* info,
 	                   const WINDOW_STATE_ORDER* state)
 	{
-		auto* controller = Find(context);
-		return controller && controller->windowOrder(*info, *state);
+		return handle(context, [=](RailController& c) { return c.windowOrder(*info, *state); });
 	}
 	static BOOL remove(rdpContext* context, const WINDOW_ORDER_INFO* info)
 	{
-		auto* controller = Find(context);
-		return controller && controller->windowDelete(*info);
+		return handle(context, [=](RailController& c) { return c.windowDelete(*info); });
 	}
 	static BOOL icon(rdpContext* context, const WINDOW_ORDER_INFO* info,
 	                 const WINDOW_ICON_ORDER* icon)
 	{
-		auto* controller = Find(context);
-		return controller &&
-		       controller->windowIcon(*info, controller->_icons.store(*icon->iconInfo));
+		return handle(context, [=](RailController& c)
+		              { return c.windowIcon(*info, c._icons.store(*icon->iconInfo)); });
 	}
 	static BOOL cachedIcon(rdpContext* context, const WINDOW_ORDER_INFO* info,
 	                       const WINDOW_CACHED_ICON_ORDER* icon)
 	{
-		auto* controller = Find(context);
-		return controller &&
-		       controller->windowIcon(*info, controller->_icons.find(icon->cachedIcon.cacheId,
-		                                                             icon->cachedIcon.cacheEntry));
+		const CACHED_ICON_INFO& cached = icon->cachedIcon;
+		return handle(
+		    context, [&](RailController& c)
+		    { return c.windowIcon(*info, c._icons.find(cached.cacheId, cached.cacheEntry)); });
 	}
 	static BOOL notifyIcon(rdpContext* context, const WINDOW_ORDER_INFO* info,
 	                       const NOTIFY_ICON_STATE_ORDER* /*state*/)
 	{
-		auto* controller = Find(context);
-		return controller && controller->notifyIcon(*info);
+		return handle(context, [=](RailController& c) { return c.notifyIcon(*info); });
 	}
 	static BOOL notifyIconDelete(rdpContext* context, const WINDOW_ORDER_INFO* info)
 	{
-		auto* controller = Find(context);
-		return controller && controller->notifyIcon(*info);
+		return handle(context, [=](RailController& c) { return c.notifyIcon(*info); });
 	}
 	static BOOL monitored(rdpContext* context, const WINDOW_ORDER_INFO* info,
 	                      const MONITORED_DESKTOP_ORDER* desktop)
 	{
-		auto* controller = Find(context);
-		return controller && controller->monitoredDesktop(*info, *desktop);
+		return handle(context,
+		              [=](RailController& c) { return c.monitoredDesktop(*info, *desktop); });
 	}
 	static BOOL nonMonitored(rdpContext* context, const WINDOW_ORDER_INFO* info)
 	{
-		auto* controller = Find(context);
-		return controller && controller->nonMonitoredDesktop(*info);
+		return handle(context, [=](RailController& c) { return c.nonMonitoredDesktop(*info); });
 	}
 };
 

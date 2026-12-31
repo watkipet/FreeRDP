@@ -17,7 +17,7 @@
 
 #pragma once
 
-#include <vector>
+#include <unordered_map>
 
 #include <freerdp/settings.h>
 #include <freerdp/window.h>
@@ -39,6 +39,7 @@ class RailIconCache
 
 	UINT32 _caches;
 	UINT32 _entriesPerCache;
-	std::vector<RailIcon> _entries;
+	/* The server decides how many there may be: only those it uses take memory. */
+	std::unordered_map<UINT64, RailIcon> _entries;
 	RailIcon _uncached;
 };
