@@ -12,10 +12,15 @@ with makefiles).
 cmake -B build -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
   -DBUILD_SHARED_LIBS=OFF \
+  -DWITH_INTERNAL_MD4=ON -DWITH_INTERNAL_MD5=ON -DWITH_INTERNAL_RC4=ON \
   -DWITH_CLIENT_MACOS=ON -DWITH_X11=OFF -DWITH_CLIENT_SDL=OFF -DWITH_CLIENT_MAC=OFF
 cmake --build build --target freerdp-macos-app
 open build/client/macOS/App/FreeRDP.app
 ```
+
+Keep the `WITH_INTERNAL_*` options: signing in with a password (NTLM) needs MD4 and RC4, which OpenSSL 3
+does not provide by default. Without them the connection to Windows ends with "The connection transport
+layer failed".
 
 With `BUILD_SHARED_LIBS=OFF` and static dependencies (OpenSSL) the application needs nothing but
 macOS. With shared libraries it only runs where these are. Add `-DCHANNEL_URBDRC=OFF` if libusb is not
