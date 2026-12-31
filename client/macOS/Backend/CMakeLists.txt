@@ -28,6 +28,7 @@ add_library(
   Keyboard.hpp
   LocalMove.cpp
   LocalMove.hpp
+  LoginTicket.hpp
   MacRailWindowSystem.cpp
   MacRailWindowSystem.hpp
   Region.hpp
@@ -36,10 +37,20 @@ add_library(
   Session.cpp
   Session.hpp
   SessionObserver.hpp
+  TicketSignIn.cpp
+  TicketSignIn.hpp
   Types.hpp
 )
 target_link_libraries(
   freerdp-macos-backend PUBLIC freerdp-client-rail freerdp-client freerdp winpr "-framework IOSurface"
                                "-framework CoreFoundation"
 )
+
+# Signing in with the ticket of the user needs both.
+if(WITH_KRB5 AND CHANNEL_RDPEAR_CLIENT)
+  target_sources(freerdp-macos-backend PRIVATE LoginTicketKerberos.cpp)
+  target_link_libraries(freerdp-macos-backend PUBLIC "-framework GSS")
+else()
+  target_sources(freerdp-macos-backend PRIVATE LoginTicketNone.cpp)
+endif()
 set_target_properties(freerdp-macos-backend PROPERTIES FOLDER "Client/macOS")

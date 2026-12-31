@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-foreach(test TestMacClipboard TestMacGeometry TestMacKeyboard TestMacWindowSystem)
+foreach(test TestMacClipboard TestMacGeometry TestMacKeyboard TestMacTicketSignIn TestMacWindowSystem)
   add_executable(${test} ${test}.cpp)
   target_link_libraries(${test} PRIVATE freerdp-macos-backend)
   add_test(NAME ${test} COMMAND ${test})

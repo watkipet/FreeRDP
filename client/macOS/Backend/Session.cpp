@@ -52,6 +52,7 @@
 #include "Keyboard.hpp"
 #include "MacRailWindowSystem.hpp"
 #include "SessionObserver.hpp"
+#include "TicketSignIn.hpp"
 
 #define TAG CLIENT_TAG("macos")
 
@@ -227,6 +228,7 @@ namespace mac
 
 		void run();
 		/** @return false if the connection broke */
+		bool connect();
 		bool loop();
 		void runTasks();
 		std::string endMessage(bool isLost) const;
@@ -284,6 +286,7 @@ namespace mac
 		rdpContext* _context = nullptr;
 		std::thread _thread;
 		Questions _questions;
+		std::optional<TicketSignIn> _ticket;
 		std::atomic<bool> _isStopped = false;
 		std::mutex _stopMutex;
 		std::condition_variable _stopSignal;
@@ -515,7 +518,7 @@ namespace mac
 	void Session::Impl::run()
 	{
 		freerdp* instance = _context->instance;
-		const bool isConnected = freerdp_connect(instance);
+		const bool isConnected = connect();
 		bool isLost = !isConnected;
 		if (isConnected && !flag(FreeRDP_AuthenticationOnly))
 		{
@@ -527,6 +530,28 @@ namespace mac
 			freerdp_disconnect(instance);
 		windows->removeAll();
 		_observer.ended(message);
+	}
+
+	bool Session::Impl::connect()
+	{
+		freerdp* instance = _context->instance;
+		_ticket.emplace(settings());
+		if (_ticket->begin())
+		{
+			if (freerdp_connect(instance))
+				return true;
+			/* A server that is not there will not answer a password either. */
+			const UINT32 error = freerdp_get_last_error(_context);
+			const bool isUnreachable = (error == FREERDP_ERROR_DNS_NAME_NOT_FOUND) ||
+			                           (error == FREERDP_ERROR_DNS_ERROR) ||
+			                           (error == FREERDP_ERROR_CONNECT_FAILED);
+			const bool isRestored = _ticket->giveUp();
+			if (_isStopped || isUnreachable || !isRestored)
+				return false;
+			WLog_INFO(TAG, "the server does not accept the Kerberos ticket (%s), trying a password",
+			          freerdp_get_last_error_name(error));
+		}
+		return freerdp_connect(instance);
 	}
 
 	bool Session::Impl::loop()
@@ -792,6 +817,8 @@ namespace mac
 
 	DWORD Session::Impl::verifyCertificate(CertificateQuestion question, DWORD flags)
 	{
+		if (_ticket && _ticket->vouchesForCertificate(flags))
+			return static_cast<DWORD>(CertificateAnswer::Once);
 		question.isGateway = (flags & VERIFY_CERT_FLAG_GATEWAY) != 0;
 		question.isMismatch = (flags & VERIFY_CERT_FLAG_MISMATCH) != 0;
 		const auto answer = _questions.ask<CertificateAnswer>(

@@ -30,7 +30,7 @@ target_compile_options(freerdp-macos-bridge PRIVATE -fobjc-arc)
 target_link_libraries(freerdp-macos-bridge PUBLIC freerdp-macos-backend "-framework AppKit" "-framework Carbon")
 
 set(ICON ${PROJECT_SOURCE_DIR}/../../resources/FreeRDP_OSX.icns)
-set_source_files_properties(${ICON} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+set_source_files_properties(${ICON} krb5.conf PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 
 # Everything except for the start, which the test of the user interface replaces
 set(SOURCES
@@ -62,7 +62,7 @@ function(use_bridge target)
   set_target_properties(${target} PROPERTIES Swift_LANGUAGE_VERSION 6 INTERPROCEDURAL_OPTIMIZATION OFF)
 endfunction()
 
-add_executable(freerdp-macos-app MACOSX_BUNDLE ${ICON} main.swift ${SOURCES})
+add_executable(freerdp-macos-app MACOSX_BUNDLE ${ICON} krb5.conf main.swift ${SOURCES})
 use_bridge(freerdp-macos-app)
 set_target_properties(
   freerdp-macos-app

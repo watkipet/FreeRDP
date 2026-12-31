@@ -22,6 +22,9 @@ Keep the `WITH_INTERNAL_*` options: signing in with a password (NTLM) needs MD4 
 does not provide by default. Without them the connection to Windows ends with "The connection transport
 layer failed".
 
+To sign in without a password (see below), add MIT Kerberos 1.22 or later and the channel for it:
+`-DWITH_KRB5=ON -DCHANNEL_RDPEAR=ON -DCHANNEL_RDPEAR_CLIENT=ON -DKRB5_ROOT_CONFIG=<path>/krb5-config`.
+
 With `BUILD_SHARED_LIBS=OFF` and static dependencies (OpenSSL) the application needs nothing but
 macOS. With shared libraries it only runs where these are. Add `-DCHANNEL_URBDRC=OFF` if libusb is not
 installed. The build does not sign the application for other computers.
@@ -37,6 +40,19 @@ FreeRDP.app/Contents/MacOS/FreeRDP /v:server /u:user /app:program:'||notepad'
 
 The server only sends small icons of a RemoteApp. For a sharp one in the Dock, keep an `.ico` file with
 the same name beside the `.rdp` file, as RemoteApp Tool does.
+
+### Without a password
+
+On a Mac that is signed in to a domain, the client uses the Kerberos ticket of the user. It asks for
+neither a password nor the certificate: only the right server can read the ticket, and it confirms its
+certificate with it. The client asks as usual if this is not possible.
+
+- Enter the full name of the server, not its address. Leave the user name empty, or enter that of the
+  ticket (`klist` shows it).
+- The server must allow Remote Credential Guard: the DWORD `DisableRestrictedAdmin` in
+  `HKLM\SYSTEM\CurrentControlSet\Control\Lsa` has to be 0. This also allows Restricted Admin mode, in
+  which the hash of an administrator's password is enough to sign in.
+- A password, a gateway, a smart card or `/auth-pkg-list` on the command line turns it off.
 
 ## Structure
 
