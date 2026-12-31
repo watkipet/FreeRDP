@@ -65,7 +65,7 @@ final class RemoteAppTest {
 
 	private func settle() async { try? await Task.sleep(for: .milliseconds(300)) }
 
-	private var windows: [RemoteWindow] { NSApp.windows.compactMap { $0 as? RemoteWindow }.filter(\.isVisible) }
+	private var windows: [RemoteWindow] { NSApp.windows.compactMap { $0 as? RemoteWindow }.filter { $0.isVisible && $0.title != "Far away" } }
 	private func window(_ title: String) -> RemoteWindow? {
 		NSApp.windows.compactMap { $0 as? RemoteWindow }.first { $0.title == title && ($0.isVisible || $0.isMiniaturized) }
 	}
@@ -88,7 +88,10 @@ final class RemoteAppTest {
 
 	/// As 0xAARRGGBB
 	private func pixel(_ window: NSWindow?, _ x: Int, _ y: Int) -> UInt32 {
-		guard let frame = (window?.contentView as? RemoteView)?.remoteFrame else { return 0 }
+		let content = window?.contentView
+		/* That of a menu is in front of its background. */
+		let view = content as? RemoteView ?? content?.subviews.lazy.compactMap { $0 as? RemoteView }.first
+		guard let frame = view?.remoteFrame else { return 0 }
 		let surface = frame.surface
 		guard x < surface.width, y < surface.height else { return 1 }
 		surface.lock(options: .readOnly, seed: nil)
@@ -135,11 +138,11 @@ final class RemoteAppTest {
 		return await wait("the server runs") { log.contains("listening") }
 	}
 
-	private func connect(_ program: String?) {
+	private func connect(_ program: String?, user: String = "test") {
 		end = nil
 		let session = SessionController { [unowned self] _, error in self.end = (error, ()) }
 		let request = RDPConnectionRequest()
-		request.arguments = ["FreeRDP", "/v:127.0.0.1:\(port)", "/cert:ignore", "/u:test", "/p:test", "/log-level:ERROR"] + (mode == "gfx" ? [] : ["-gfx"])
+		request.arguments = ["FreeRDP", "/v:127.0.0.1:\(port)", "/cert:ignore", "/u:\(user)", "/p:test", "/log-level:ERROR"] + (mode == "gfx" ? [] : ["-gfx"])
 			+ (program.map { ["/app:program:\($0)"] } ?? ["/size:800x600"])
 		check(session.configure(request) == .ready, "the arguments are valid")
 		self.session = session
@@ -150,7 +153,10 @@ final class RemoteAppTest {
 		guard await startServer(arguments) else { return EXIT_FAILURE }
 		await useProgram()
 		await startMissingProgram()
-		if mode == "legacy" { await useDesktop() }
+		if mode == "legacy" {
+			await answerQuestion()
+			await useDesktop()
+		}
 		server.terminate()
 		if failures > 0 { print("--- server\n\(log.text)") }
 		print("\(failures) failed")
@@ -171,6 +177,8 @@ final class RemoteAppTest {
 		check(two.isKeyWindow, "the window that the server made active is the key window")
 
 		check(log.text.components(separatedBy: "start ||test").count == 2, "the program starts only once")
+
+		await wait("the Dock shows the icon of the active window") { dockColor == "blue" }
 
 		await clickMenu(in: two)
 		await typeKeys(in: two)
@@ -245,6 +253,7 @@ final class RemoteAppTest {
 		await settle()
 		check(isAt(one, 320, 220, 600, 400), "the window moved with the pointer")
 		check(one.isKeyWindow, "the click activated the window")
+		check(dockColor == "green", "the icon in the Dock is that of this window now")
 		check(order.firstIndex(of: one)! < order.firstIndex(of: two)!, "the active window is in front")
 
 		await drag(one, from: (917, 617), to: (1017, 717))
@@ -290,10 +299,42 @@ final class RemoteAppTest {
 		check(end?.error != nil, "it says why: \(end?.error ?? "nothing")")
 	}
 
+	private var desktopWindow: NSWindow? { NSApp.windows.first { $0.isVisible && $0.contentView is DesktopView } }
+
+	/// The server asks something before it starts the program. The user has to see that.
+	private func answerQuestion() async {
+		connect("||test", user: "question")
+		guard await wait("the question of the server is visible", seconds: 10, until: { desktopWindow != nil }), let window = desktopWindow else { return }
+		await settle()
+		check(windows.isEmpty, "the program has not started yet")
+		check(log.contains("the server asks"), "the server waits for an answer")
+		await clickMiddle(of: window)
+		await wait("the program starts after the answer", seconds: 10) { log.contains("the user answers") && windows.count == 2 }
+		check(desktopWindow == nil, "the question is gone")
+		windows.forEach { $0.performClose(nil) }
+		await wait("the session ends") { end != nil }
+	}
+
+	private func clickMiddle(of window: NSWindow) async {
+		for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+			let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: window.frame.width / 2, y: window.frame.height / 2), modifierFlags: [],
+			                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+			NSApp.postEvent(event!, atStart: false)
+		}
+	}
+
+	/// The main color of the icon in the Dock. AppKit converts the exact color to that of its own color space.
+	private var dockColor: String {
+		guard let image = NSApp.applicationIconImage?.cgImage(forProposedRect: nil, context: nil, hints: nil),
+		      let color = NSBitmapImageRep(cgImage: image).colorAt(x: image.width / 2, y: image.height / 2) else { return "none" }
+		let parts = [("red", color.redComponent), ("green", color.greenComponent), ("blue", color.blueComponent)]
+		let strong = parts.filter { $0.1 > 0.8 }
+		return strong.count == 1 && parts.filter({ $0.1 < 0.4 }).count == 2 ? strong[0].0 : "another"
+	}
+
 	private func useDesktop() async {
 		connect(nil)
-		var desktop: NSWindow? { NSApp.windows.first { $0.isVisible && $0.contentView is DesktopView } }
-		guard await wait("the desktop appears", seconds: 10, until: { desktop != nil }), let window = desktop, let view = window.contentView else { return }
+		guard await wait("the desktop appears", seconds: 10, until: { desktopWindow != nil }), let window = desktopWindow, let view = window.contentView else { return }
 		await settle()
 		check(view.bounds.size == NSSize(width: 800, height: 600), "it has the wanted size")
 		let width = Int(800 * scale), height = Int(600 * scale)

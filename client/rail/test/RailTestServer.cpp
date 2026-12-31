@@ -52,6 +52,7 @@
 #include <freerdp/freerdp.h>
 #include <freerdp/listener.h>
 #include <freerdp/peer.h>
+#include <freerdp/session.h>
 #include <freerdp/server/rail.h>
 #include <freerdp/server/rdpgfx.h>
 #include <winpr/string.h>
@@ -91,6 +92,7 @@ namespace
 		bool isMenu;
 		bool isMinimized = false;
 		UINT16 surface = 0;
+		bool isFarAway = false; /* a program that runs for every user, and that nobody sees */
 
 		[[nodiscard]] INT32 width() const
 		{
@@ -151,7 +153,12 @@ namespace
 		void activate(UINT32 id);
 		void sendState(const TestWindow& window, UINT32 flags);
 		void sendOrder();
+		void sendIcon(UINT32 id, UINT32 color);
 		void announceDesktop();
+		void showDesktop();
+		void ask();
+		void answered();
+		void sendLogonInfo(UINT32 type);
 		void mouse(UINT16 flags, UINT16 x, UINT16 y);
 		void key(UINT16 flags, UINT8 code);
 		void beginMove(TestWindow& window, UINT16 type, UINT16 x, UINT16 y);
@@ -168,6 +175,7 @@ namespace
 		bool _isWanted = false;
 		bool _isOver = false;
 		bool _isDesktop = false;
+		bool _isAsking = false;
 
 		std::mutex _mutex;
 		std::deque<Task> _tasks;
@@ -287,8 +295,35 @@ namespace
 		(void)update->EndPaint(_peer->context);
 	}
 
+	void Server::sendIcon(UINT32 id, UINT32 color)
+	{
+		constexpr UINT32 size = 32;
+		std::vector<UINT32> pixels(size_t{ size } * size, color);
+		std::vector<BYTE> mask(size_t{ size } * size / 8, 0);
+		ICON_INFO icon = {};
+		icon.cacheEntry = 0xFFFF;
+		icon.cacheId = 0xFF;
+		icon.bpp = 32;
+		icon.width = icon.height = size;
+		icon.cbBitsMask = static_cast<UINT32>(mask.size());
+		icon.bitsMask = mask.data();
+		icon.cbBitsColor = static_cast<UINT32>(pixels.size() * 4);
+		icon.bitsColor = reinterpret_cast<BYTE*>(pixels.data());
+		const WINDOW_ICON_ORDER order = { &icon };
+		WINDOW_ORDER_INFO info = {};
+		info.windowId = id;
+		info.fieldFlags = WINDOW_ORDER_TYPE_WINDOW | WINDOW_ORDER_ICON | WINDOW_ORDER_FIELD_ICON_BIG;
+		rdpUpdate* update = _peer->context->update;
+		(void)update->BeginPaint(_peer->context);
+		(void)update->window->WindowIcon(_peer->context, &info, &order);
+		(void)update->EndPaint(_peer->context);
+	}
+
 	void Server::draw(TestWindow& window)
 	{
+		/* not a part of the desktop */
+		if (window.isFarAway && !_isGraphicsReady)
+			return;
 		const auto width = static_cast<UINT32>(window.width());
 		const auto height = static_cast<UINT32>(window.height());
 		std::vector<UINT32> pixels(size_t{ width } * height, window.color);
@@ -410,7 +445,8 @@ namespace
 		(void)update->window->WindowDelete(_peer->context, &info);
 		(void)update->EndPaint(_peer->context);
 
-		if (_windows.empty())
+		if (std::all_of(_windows.begin(), _windows.end(),
+		                [](const TestWindow& w) { return w.isFarAway; }))
 		{
 			say("the program ends");
 			/* as Windows does it, _peer->Close would blame an administrator */
@@ -518,6 +554,8 @@ namespace
 			return;
 		const bool isDown = (flags & PTR_FLAGS_DOWN) != 0;
 		say("button 0x%04" PRIx16 " at %" PRIu16 ",%" PRIu16, flags, x, y);
+		if (_isAsking && !isDown)
+			post([this] { answered(); });
 		if (_isDesktop)
 			return;
 		if (!isDown)
@@ -593,9 +631,15 @@ namespace
 		if (_isStarted || !_isWanted || (useGraphics && !_isGraphicsReady))
 			return;
 		_isStarted = true;
+		TestWindow hidden = { 3, "Far away", { 20000, 20000, 20300, 20200 }, 0xFF800000, false };
+		hidden.isFarAway = true;
+		open(hidden);
 		open({ 1, "Test \xe2\x80\x93 One", { 120, 120, 720, 520 }, 0xFF4060A0, false });
 		open({ 2, "Test \xe2\x80\x93 Two", { 420, 320, 920, 670 }, 0xFF408040, false });
 		activate(2);
+		sendIcon(1, 0xFF00FF00);
+		sendIcon(2, 0xFF0000FF);
+		sendIcon(3, 0xFFFF0000);
 		/* Windows does this again after a secure desktop: it must not start the program again. */
 		announceDesktop();
 	}
@@ -709,26 +753,60 @@ namespace
 		(void)update->EndPaint(_peer->context);
 	}
 
+	/** A single thing that looks like a window and does nothing but tell where the clicks are. */
+	void Server::showDesktop()
+	{
+		const rdpSettings* settings = _peer->context->settings;
+		_isDesktop = true;
+		_windows.clear();
+		_windows.push_back(
+		    { 0,
+		      "Desktop",
+		      { 0, 0,
+		        static_cast<UINT16>(freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth)),
+		        static_cast<UINT16>(freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight)) },
+		      0xFF4060A0,
+		      false });
+		post([this] { draw(_windows.front()); });
+	}
+
+	void Server::sendLogonInfo(UINT32 type)
+	{
+		logon_info_ex info = {};
+		info.haveErrorInfo = TRUE;
+		info.ErrorNotificationType = type;
+		info.ErrorNotificationData = LOGON_WARNING;
+		(void)_peer->context->update->SaveSessionInfo(_peer->context, INFO_TYPE_LOGON_EXTENDED_INF,
+		                                              &info);
+	}
+
+	/** Windows asks on its sign-in screen, for example when the user is signed in already. The
+	 *  program has to wait for the answer. */
+	void Server::ask()
+	{
+		say("the server asks");
+		_isAsking = true;
+		sendLogonInfo(LOGON_MSG_BUMP_OPTIONS);
+		showDesktop();
+	}
+
+	void Server::answered()
+	{
+		if (!_isAsking)
+			return;
+		say("the user answers");
+		_isAsking = _isDesktop = false;
+		_windows.clear();
+		sendLogonInfo(LOGON_MSG_SESSION_CONTINUE);
+		announceDesktop();
+	}
+
 	void Server::startRail()
 	{
 		if (!WTSVirtualChannelManagerIsChannelJoined(_channels, RAIL_SVC_CHANNEL_NAME))
 		{
-			/* a single thing that looks like a window and does nothing but tell where the clicks
-			 * are */
 			say("the client wants the desktop");
-			const rdpSettings* settings = _peer->context->settings;
-			_isDesktop = true;
-			_windows.clear();
-			_windows.push_back({ 0,
-			                     "Desktop",
-			                     { 0, 0,
-			                       static_cast<UINT16>(
-			                           freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth)),
-			                       static_cast<UINT16>(freerdp_settings_get_uint32(
-			                           settings, FreeRDP_DesktopHeight)) },
-			                     0xFF4060A0,
-			                     false });
-			post([this] { draw(_windows.front()); });
+			showDesktop();
 			return;
 		}
 		_rail = rail_server_context_new(_channels);
@@ -738,7 +816,11 @@ namespace
 		RAIL_HANDSHAKE_ORDER handshake = { 7601 };
 		(void)_rail->ServerHandshake(_rail, &handshake);
 
-		announceDesktop();
+		const char* user = freerdp_settings_get_string(_peer->context->settings, FreeRDP_Username);
+		if (user && (strcmp(user, "question") == 0))
+			ask();
+		else
+			announceDesktop();
 	}
 
 	void Server::startGraphics()
