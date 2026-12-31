@@ -126,6 +126,10 @@ function(GET_KRB5_BY_CONFIG KRB5_CONFIG)
   endif()
 
   string(REGEX REPLACE "[ ]" ";" KRB5_LDFLAG_LIST "${KRB5_LDFLAGS}")
+  # Separate arguments: a linker takes the whole string for one. Those of ld (-dynamic on macOS) are
+  # defaults, which other linker drivers such as swiftc do not know.
+  set(KRB5_LDFLAGS ${KRB5_LDFLAG_LIST})
+  list(REMOVE_ITEM KRB5_LDFLAGS "-dynamic")
   foreach(FLAG ${KRB5_LDFLAG_LIST})
     string_starts_with("${FLAG}" "-L" RES)
     if(RES)
@@ -138,6 +142,17 @@ function(GET_KRB5_BY_CONFIG KRB5_CONFIG)
       list(APPEND KRB5_LIBRARIES ${SUBFLAG})
     endif()
   endforeach()
+
+  # krb5-config does not name what the static libraries of MIT need themselves.
+  find_library(KRB5_LIBRARY_FILE NAMES krb5 PATHS ${KRB5_LIBRARY_DIRS} NO_DEFAULT_PATH)
+  if(KRB5_FLAVOUR STREQUAL "MIT" AND KRB5_LIBRARY_FILE MATCHES "\\${CMAKE_STATIC_LIBRARY_SUFFIX}$")
+    list(APPEND KRB5_LIBRARIES krb5support resolv)
+    if(APPLE)
+      # The framework has the tickets that macOS keeps, but also functions with the same names as those
+      # of MIT. The first library wins, so pass all of them to the linker in this order.
+      list(APPEND KRB5_LDFLAGS "LINKER:-lkrb5,-lk5crypto,-lcom_err,-lkrb5support,-lresolv,-framework,Kerberos")
+    endif()
+  endif()
 
   set(KRB5_FOUND ON PARENT_SCOPE)
   set(KRB5_VERSION ${KRB5_VERSION} PARENT_SCOPE)
