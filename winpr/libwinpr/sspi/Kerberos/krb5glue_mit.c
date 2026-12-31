@@ -100,7 +100,12 @@ krb5_error_code krb5glue_log_error(krb5_context ctx, krb5_data* msg, const char*
 
 	if (!(rv = krb5_rd_error(ctx, msg, &error)))
 	{
-		WLog_ERR(tag, "KRB_ERROR: %s", error->text.data);
+		/* The text is optional, and not terminated. */
+		const krb5_error_code code = ERROR_TABLE_BASE_krb5 + (krb5_error_code)error->error;
+		const char* message = krb5_get_error_message(ctx, code);
+		WLog_ERR(tag, "KRB_ERROR %" PRIu32 " (%s): %.*s", (UINT32)error->error, message,
+		         (int)error->text.length, error->text.data ? error->text.data : "");
+		krb5_free_error_message(ctx, message);
 		krb5_free_error(ctx, error);
 	}
 
