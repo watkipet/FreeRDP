@@ -66,6 +66,7 @@ namespace mac
 		const std::lock_guard<std::recursive_mutex> lock(_mutex);
 		_channel = channel;
 		_featureMask = featureMask;
+		_requested.clear();
 		channel->custom = this;
 		channel->MonitorReady = monitorReady;
 		channel->ServerCapabilities = serverCapabilities;
@@ -247,10 +248,10 @@ namespace mac
 		if (wanted == 0)
 			return CHANNEL_RC_OK;
 
-		self->_requestedFormat = wanted;
 		CLIPRDR_FORMAT_DATA_REQUEST request = {};
 		request.common.msgType = CB_FORMAT_DATA_REQUEST;
 		request.requestedFormatId = wanted;
+		self->_requested.push_back(wanted);
 		return channel->ClientFormatDataRequest(channel, &request);
 	}
 
@@ -262,8 +263,13 @@ namespace mac
 			return CHANNEL_RC_OK;
 		const std::lock_guard<std::recursive_mutex> lock(self->_mutex);
 
-		const UINT32 formatId = self->_requestedFormat;
-		self->_requestedFormat = 0;
+		/* The answers come in the order of the requests. Only the last one is still of interest. */
+		if (self->_requested.empty())
+			return CHANNEL_RC_OK;
+		const UINT32 formatId = self->_requested.front();
+		self->_requested.pop_front();
+		if (!self->_requested.empty())
+			return CHANNEL_RC_OK;
 		const auto kind = toKind(formatId);
 		if (!kind || ((response->common.msgFlags & CB_RESPONSE_FAIL) != 0))
 			return CHANNEL_RC_OK;

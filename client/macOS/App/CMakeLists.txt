@@ -43,6 +43,7 @@ set(SOURCES
     MainMenu.swift
     Models/ConnectionSettings.swift
     Models/ConnectionStore.swift
+    Models/KeyboardLayout.swift
     Models/SessionModel.swift
     Views/ConnectionForm.swift
     Views/DesktopView.swift
@@ -73,6 +74,13 @@ set_target_properties(
              MACOSX_BUNDLE_BUNDLE_VERSION ${FREERDP_VERSION}
 )
 install(TARGETS freerdp-macos-app BUNDLE DESTINATION . COMPONENT client)
+
+if(BUILD_TESTING_INTERNAL OR BUILD_TESTING)
+  add_executable(TestMacModels ../test/Models/main.swift ${SOURCES})
+  use_bridge(TestMacModels)
+  add_test(NAME TestMacModels COMMAND TestMacModels)
+  set_property(TARGET TestMacModels PROPERTY FOLDER "Client/Test")
+endif()
 
 # Shows windows for some seconds and needs the server, so it is not one of the automatic tests:
 #   TestMacRemoteApp <RailTestServer> <certificate.pem> <key.pem> gfx|legacy

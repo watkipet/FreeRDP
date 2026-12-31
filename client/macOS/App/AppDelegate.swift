@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 	private var sessions: [SessionController] = []
 	private var formWindow: NSWindow?
 	private var hasOpenedFile = false
+	private var openReports = 0
 
 	func applicationDidFinishLaunching(_ notification: Notification) {
 		NSApp.mainMenu = MainMenu.make()
@@ -43,11 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 		let request = RDPConnectionRequest()
 		request.arguments = ["FreeRDP"] + arguments
 		let session = SessionController { [weak self] session, error in
-			self?.remove(session)
-			if let error {
-				Self.report(error)
-			}
-			if self?.sessions.isEmpty == true {
+			self?.finish(session, error) {
 				exit(error == nil ? EXIT_SUCCESS : EXIT_FAILURE)
 			}
 		}
@@ -64,11 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 	private func connect(_ settings: ConnectionSettings, password: String) {
 		let session = SessionController { [weak self] session, error in
-			self?.remove(session)
-			if let error {
-				Self.report(error)
-			}
-			if self?.sessions.isEmpty == true {
+			self?.finish(session, error) {
 				self?.showForm(settings)
 			}
 		}
@@ -82,8 +75,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 		session.start()
 	}
 
-	private func remove(_ session: SessionController) {
+	/// - Parameter last: what to do if there is no other session
+	private func finish(_ session: SessionController, _ error: String?, last: @escaping @MainActor () -> Void) {
 		sessions.removeAll { $0 === session }
+		guard let error else {
+			if sessions.isEmpty { last() }
+			return
+		}
+		/* This is called from the main queue, which would stand still while the alert waits, and the
+		 * other sessions with it. The run loop has no such problem. */
+		openReports += 1
+		RunLoop.main.perform(inModes: [.common]) { [weak self] in
+			MainActor.assumeIsolated {
+				Self.report(error)
+				guard let self else { return }
+				self.openReports -= 1
+				if self.sessions.isEmpty { last() }
+			}
+		}
 	}
 
 	private static func report(_ error: String) {
@@ -136,7 +145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 	/// The windows of a RemoteApp come and go, so only the form counts.
 	func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-		sessions.isEmpty
+		sessions.isEmpty && openReports == 0
 	}
 
 	func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {

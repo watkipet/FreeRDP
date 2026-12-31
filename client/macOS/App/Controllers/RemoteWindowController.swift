@@ -16,6 +16,7 @@
  */
 
 import AppKit
+import Carbon.HIToolbox
 
 /// Where the pointer is right now. A test replaces it, so that it need not move the real one.
 @MainActor
@@ -38,6 +39,9 @@ final class RemoteWindowController: NSWindowController, NSWindowDelegate {
 	private var isFollowingServer = false
 	private var move: RDPLocalMove?
 	private var moveMonitor: Any?
+	private var startFrame = NSRect.zero
+	/// Between the pointer and the place it stands for
+	private var offset = NSSize.zero
 
 	init(session: RDPSession, info: RDPWindowInfo, cursor: NSCursor) {
 		self.session = session
@@ -154,24 +158,56 @@ final class RemoteWindowController: NSWindowController, NSWindowDelegate {
 			finishMove()
 			return
 		}
+		startFrame = remoteWindow.frame
+		/* A move with the keyboard begins wherever the pointer happens to be. */
+		let pointer = Pointer.location()
+		offset = usesKeyboard ? NSSize(width: move.grab.x - pointer.x, height: move.grab.y - pointer.y) : .zero
 
-		let events: NSEvent.EventTypeMask = [.leftMouseDragged, .leftMouseUp, .mouseMoved, .leftMouseDown, .keyDown]
+		let events: NSEvent.EventTypeMask = [.leftMouseDragged, .leftMouseUp, .mouseMoved, .leftMouseDown, .keyDown, .keyUp]
 		moveMonitor = NSEvent.addLocalMonitorForEvents(matching: events) { [weak self] event in
 			let type = event.type
-			let isTaken = MainActor.assumeIsolated { self?.continueMove(with: type, usesKeyboard: usesKeyboard) ?? false }
+			let keyCode = type == .keyDown || type == .keyUp ? event.keyCode : nil
+			let isTaken = MainActor.assumeIsolated { self?.continueMove(with: type, keyCode: keyCode, usesKeyboard: usesKeyboard) ?? false }
 			return isTaken ? nil : event
 		}
 		track()
 	}
 
 	/// - Returns: whether the server must not see the event
-	private func continueMove(with type: NSEvent.EventType, usesKeyboard: Bool) -> Bool {
-		guard move != nil, type != .keyDown || usesKeyboard else { return false }
+	private func continueMove(with type: NSEvent.EventType, keyCode: UInt16?, usesKeyboard: Bool) -> Bool {
+		guard move != nil else { return false }
+		if let keyCode {
+			/* The server still has to hear that the key that started the move went up. */
+			guard usesKeyboard, type == .keyDown else { return false }
+			pressDuringMove(keyCode)
+			return true
+		}
 		track()
 		if type != .leftMouseDragged && type != .mouseMoved {
 			finishMove()
 		}
 		return true
+	}
+
+	/// The same keys as on Windows
+	private func pressDuringMove(_ keyCode: UInt16) {
+		let step: CGFloat = 10
+		switch Int(keyCode) {
+		case kVK_LeftArrow: offset.width -= step
+		case kVK_RightArrow: offset.width += step
+		case kVK_UpArrow: offset.height += step
+		case kVK_DownArrow: offset.height -= step
+		case kVK_Return, kVK_ANSI_KeypadEnter:
+			finishMove()
+			return
+		case kVK_Escape:
+			followServer { remoteWindow.setFrame(startFrame, display: true) }
+			finishMove()
+			return
+		default:
+			return
+		}
+		track()
 	}
 
 	func cancelMove() {
@@ -182,7 +218,8 @@ final class RemoteWindowController: NSWindowController, NSWindowDelegate {
 
 	private func track() {
 		guard let move else { return }
-		let frame = move.frame(forPointer: Pointer.location())
+		let pointer = Pointer.location()
+		let frame = move.frame(forPointer: NSPoint(x: pointer.x + offset.width, y: pointer.y + offset.height))
 		if frame.size != remoteWindow.frame.size {
 			remoteView.fillsEmptyArea = true
 		}

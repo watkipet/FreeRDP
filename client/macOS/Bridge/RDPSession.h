@@ -90,6 +90,8 @@ NS_SWIFT_SENDABLE
 @interface RDPLocalMove : NSObject
 @property(readonly) uint64_t windowID;
 @property(readonly) RDPMoveKind kind;
+/** Where the server says that the pointer took hold of the window */
+@property(readonly) NSPoint grab;
 - (NSRect)frameForPointer:(NSPoint)pointer;
 - (instancetype)init NS_UNAVAILABLE;
 @end

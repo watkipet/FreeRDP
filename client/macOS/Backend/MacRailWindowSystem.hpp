@@ -94,9 +94,15 @@ namespace mac
 		/* --- the user --- */
 
 		void setScreens(const ScreenLayout& screens);
+		/** The area of the desktop the server has, which may still be that of other screens. */
+		void setDesktop(const railRect& desktop);
+		/** A point of the screen on the desktop of the server */
+		[[nodiscard]] Pixel toDesktop(const Point& point) const;
 		[[nodiscard]] ScreenLayout screens() const;
 		/** The user moved or resized a window. */
 		void setLocalRect(railWindow& window, const Rect& frame);
+		/** The user finished a move. What the server wanted meanwhile does not count. */
+		void finishLocalMove(railWindow& window, const Rect& frame);
 		/** The user activated a window, the server will confirm it. */
 		void expectActivation(UINT64 id);
 
@@ -149,6 +155,8 @@ namespace mac
 		[[nodiscard]] WindowInfo describe(const Window& window) const;
 		void publish(Window& window);
 		void draw(Window& window, FrameSource source);
+		void adoptSurface(Window& window, RdpgfxClientContext* gfx);
+		void useSurface(Window& window, const gdiGfxSurface& surface);
 		void drawSurface(Window& window, const gdiGfxSurface& surface);
 		void drawFromDesktop(Window& window);
 		void drawDesktop();
@@ -164,6 +172,7 @@ namespace mac
 		mutable std::recursive_mutex _mutex;
 		std::map<UINT64, std::unique_ptr<Window>> _windows;
 		ScreenLayout _screens;
+		railRect _desktop = {};
 		UINT64 _expectedActivation = 0;
 		UINT64 _expectedUntil = 0;
 		std::string _failure;

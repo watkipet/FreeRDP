@@ -170,8 +170,11 @@ final class RemoteAppTest {
 		check(NSApp.isActive, "the application is active (the rest needs it)")
 		check(two.isKeyWindow, "the window that the server made active is the key window")
 
+		check(log.text.components(separatedBy: "start ||test").count == 2, "the program starts only once")
+
 		await clickMenu(in: two)
 		await typeKeys(in: two)
+		await useShortcut(in: two)
 		await scroll(in: two)
 		await moveAndResize(one, behind: two)
 		await minimize(one)
@@ -204,6 +207,30 @@ final class RemoteAppTest {
 		}
 		await wait("the server gets the key") { log.contains("key down 0x1e") && log.contains("key up 0x1e") }
 		await wait("the window is drawn again") { pixel(window, 100, 100) != before }
+	}
+
+	/// Command-Shift-Z is Redo, Control-Y on Windows. The keys depend on the layout of this Mac.
+	private func useShortcut(in window: RemoteWindow) async {
+		guard let y = KeyboardLayout.keyCode(for: "y"), let z = KeyboardLayout.keyCode(for: "z") else { return }
+		let before = log.text.count
+		/* AppKit compares the shortcuts of the menu with what only such an event contains. */
+		func post(_ keyCode: UInt16, down: Bool, _ flags: CGEventFlags) {
+			guard let key = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: down) else { return }
+			key.flags = flags
+			if let event = NSEvent(cgEvent: key) {
+				NSApp.postEvent(event, atStart: false)
+			}
+		}
+		let shift: CGEventFlags = [.maskCommand, .maskShift]
+		post(0x38, down: true, shift)
+		post(z, down: true, shift)
+		post(0x38, down: false, [])
+		await wait("the shortcut arrives and nothing stays pressed") { log.text.dropFirst(before).contains("key up 0x2a") }
+		await settle()
+		let keys = log.text.dropFirst(before).split(separator: "\n").filter { $0.hasPrefix("key ") }.map(String.init)
+		let wanted = ["down 0x1d", "up 0x2a", y == 0x10 ? "down 0x15" : "down", y == 0x10 ? "up 0x15" : "up", "down 0x2a", "up 0x1d", "up 0x2a"]
+		let rest = keys.dropFirst()
+		check(keys.first == "key down 0x2a" && rest.count == wanted.count && zip(rest, wanted).allSatisfy { $0.hasPrefix("key " + $1) }, "Redo is Control-Y: \(keys.joined(separator: ", "))")
 	}
 
 	private func scroll(in window: RemoteWindow) async {
@@ -270,8 +297,10 @@ final class RemoteAppTest {
 		await settle()
 		check(view.bounds.size == NSSize(width: 800, height: 600), "it has the wanted size")
 		let width = Int(800 * scale), height = Int(600 * scale)
-		let corners = [(5, height - 5), (width - 5, height - 5)].map { String(pixel(window, $0.0, $0.1), radix: 16) }
-		check(corners == ["ff00ff00", "ff0000ff"], "the picture is the right way up (\(corners.joined(separator: ", ")))")
+		var corners: [String] { [(5, height - 5), (width - 5, height - 5)].map { String(pixel(window, $0.0, $0.1), radix: 16) } }
+		let shown = Date()
+		await wait("the picture is complete and the right way up") { corners == ["ff00ff00", "ff0000ff"] }
+		print("     after \(Int(Date().timeIntervalSince(shown) * 1000)) ms: \(corners.joined(separator: ", "))")
 
 		func click(_ x: CGFloat, _ y: CGFloat) {
 			for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {

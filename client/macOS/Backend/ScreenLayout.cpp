@@ -80,10 +80,10 @@ namespace mac
 		return { x / _scale, height() - y / _scale };
 	}
 
-	Pixel ScreenLayout::toDesktop(const Point& point) const
+	Pixel ScreenLayout::toDesktop(const Point& point, const railRect& desktop) const
 	{
-		return clamp(point.x * _scale - _desktop.x, (height() - point.y) * _scale - _desktop.y,
-		             _desktop.width, _desktop.height);
+		return clamp(point.x * _scale - desktop.x, (height() - point.y) * _scale - desktop.y,
+		             desktop.width, desktop.height);
 	}
 
 	railRect ScreenLayout::workArea() const

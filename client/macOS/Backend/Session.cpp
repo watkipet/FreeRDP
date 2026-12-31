@@ -19,6 +19,7 @@
 
 #include <condition_variable>
 #include <cmath>
+#include <chrono>
 #include <csignal>
 #include <deque>
 #include <mutex>
@@ -38,6 +39,8 @@
 #include <freerdp/freerdp.h>
 #include <freerdp/gdi/gdi.h>
 #include <freerdp/graphics.h>
+#include <freerdp/locale/keyboard.h>
+#include <freerdp/locale/locale.h>
 #include <freerdp/log.h>
 #include <freerdp/settings.h>
 #include <winpr/synch.h>
@@ -170,6 +173,7 @@ namespace mac
 		bool start();
 		void stop();
 		void post(Task task);
+		void setView(const Size& view);
 
 		[[nodiscard]] rdpSettings* settings() const
 		{
@@ -227,6 +231,8 @@ namespace mac
 		void runTasks();
 		std::string endMessage(bool isLost) const;
 
+		bool configureKeyboard();
+		bool reconnect();
 		bool preConnect();
 		bool postConnect();
 		bool prepareDesktop();
@@ -264,6 +270,7 @@ namespace mac
 		                             BOOL isConsentMandatory, size_t length, const WCHAR* message);
 		static BOOL onChooseSmartcard(freerdp* instance, SmartcardCertInfo** certificates,
 		                              DWORD count, DWORD* choice, BOOL gateway);
+		static SSIZE_T onRetry(freerdp* instance, const char* what, size_t attempt, void* arg);
 		static BOOL onAccessToken(freerdp* instance, AccessTokenType type, char** token,
 		                          size_t count, ...);
 		static BOOL onPointerNew(rdpContext* context, rdpPointer* pointer);
@@ -277,11 +284,24 @@ namespace mac
 		std::thread _thread;
 		Questions _questions;
 		std::atomic<bool> _isStopped = false;
+		std::mutex _stopMutex;
+		std::condition_variable _stopSignal;
+		bool _hasOwnScale = false; /**< from the user, not from the screen */
 
 		std::mutex _taskMutex;
 		std::deque<Task> _tasks;
+		Size _view; /**< of the desktop, known even while there is no connection */
 		HANDLE _taskEvent;
 		bool _isReconnecting = false; /**< what the user does now has no meaning later */
+
+		struct RemapFree
+		{
+			void operator()(FREERDP_REMAP_TABLE* table) const
+			{
+				freerdp_keyboard_remap_free(table);
+			}
+		};
+		std::unique_ptr<FREERDP_REMAP_TABLE, RemapFree> _remapTable;
 
 		DisplayControl _display;
 		Wheel _wheelX;
@@ -321,6 +341,7 @@ namespace mac
 		instance->PresentGatewayMessage = onGatewayMessage;
 		instance->ChooseSmartcard = onChooseSmartcard;
 		instance->GetAccessToken = onAccessToken;
+		instance->RetryDialog = onRetry;
 		if ((PubSub_SubscribeChannelConnected(_context->pubSub, onChannelConnected) < 0) ||
 		    (PubSub_SubscribeChannelDisconnected(_context->pubSub, onChannelDisconnected) < 0))
 			throw std::bad_alloc();
@@ -343,7 +364,9 @@ namespace mac
 
 		/* What an argument can still turn off */
 		if (!freerdp_settings_set_bool(s, FreeRDP_SupportGraphicsPipeline, TRUE) ||
-		    !freerdp_settings_set_bool(s, FreeRDP_RedirectClipboard, TRUE))
+		    !freerdp_settings_set_bool(s, FreeRDP_RedirectClipboard, TRUE) ||
+		    /* a Mac that sleeps loses its connections */
+		    !freerdp_settings_set_bool(s, FreeRDP_AutoReconnectionEnabled, TRUE))
 			return Configuration::Invalid;
 
 		std::vector<std::string> arguments = request.arguments;
@@ -361,8 +384,16 @@ namespace mac
 			return (rc == 0) ? Configuration::Printed : Configuration::Invalid;
 		}
 
-		if (!request.password.empty() &&
-		    !freerdp_settings_set_string(s, FreeRDP_Password, request.password.c_str()))
+		if (!request.password.empty())
+		{
+			if (!freerdp_settings_set_string(s, FreeRDP_Password, request.password.c_str()))
+				return Configuration::Invalid;
+			if (flag(FreeRDP_GatewayUseSameCredentials) &&
+			    !freerdp_settings_set_string(s, FreeRDP_GatewayPassword, request.password.c_str()))
+				return Configuration::Invalid;
+		}
+		_hasOwnScale = number(FreeRDP_DesktopScaleFactor) != 100;
+		if (!configureKeyboard())
 			return Configuration::Invalid;
 
 		if (!request.remoteAppProgram.empty())
@@ -385,6 +416,28 @@ namespace mac
 		    !freerdp_settings_set_bool(s, FreeRDP_DynamicResolutionUpdate, TRUE))
 			return Configuration::Invalid;
 		return Configuration::Ready;
+	}
+
+	bool Session::Impl::configureKeyboard()
+	{
+		const std::string remap =
+		    text(freerdp_settings_get_string(settings(), FreeRDP_KeyboardRemappingList));
+		if (!remap.empty())
+		{
+			_remapTable.reset(freerdp_keyboard_remap_string_to_list(remap.c_str()));
+			if (!_remapTable)
+				return false;
+		}
+
+		/* The keys go to the server by their place, so it has to know what is printed on them. */
+		DWORD layout = number(FreeRDP_KeyboardLayout);
+		if (layout == 0)
+			(void)freerdp_detect_keyboard_layout_from_cf(&layout);
+		if (layout == 0)
+			(void)freerdp_detect_keyboard_layout_from_system_locale(&layout);
+		if (layout == 0)
+			layout = ENGLISH_UNITED_STATES;
+		return freerdp_settings_set_uint32(settings(), FreeRDP_KeyboardLayout, layout);
 	}
 
 	void Session::Impl::setScreens(std::vector<Screen> screens, double scale)
@@ -418,6 +471,10 @@ namespace mac
 	{
 		if (_isStopped.exchange(true))
 			return;
+		{
+			const std::lock_guard<std::mutex> lock(_stopMutex);
+		}
+		_stopSignal.notify_all();
 		freerdp_abort_connect_context(_context);
 		_questions.cancel();
 		_observer.questionsCancelled();
@@ -430,6 +487,15 @@ namespace mac
 			return;
 		_tasks.push_back(std::move(task));
 		(void)SetEvent(_taskEvent);
+	}
+
+	void Session::Impl::setView(const Size& view)
+	{
+		{
+			const std::lock_guard<std::mutex> lock(_taskMutex);
+			_view = view;
+		}
+		post([this, view] { requestDesktop(view); });
 	}
 
 	void Session::Impl::runTasks()
@@ -464,7 +530,7 @@ namespace mac
 	bool Session::Impl::loop()
 	{
 		freerdp* instance = _context->instance;
-		while (!freerdp_shall_disconnect_context(_context))
+		while (!_isStopped && !freerdp_shall_disconnect_context(_context))
 		{
 			if (freerdp_focus_required(instance))
 			{
@@ -482,30 +548,71 @@ namespace mac
 				return false;
 			}
 			const DWORD timeout = _display.send(winpr_GetTickCount64()).value_or(INFINITE);
+			windows->setDesktop(_display.desktop());
 			if (WaitForMultipleObjects(count + 1, handles, FALSE, timeout) == WAIT_FAILED)
 				return false;
 
 			if (!freerdp_check_event_handles(_context))
 			{
-				{
-					const std::lock_guard<std::mutex> lock(_taskMutex);
-					_isReconnecting = true;
-					_tasks.clear();
-				}
-				if (!_isStopped)
-					_observer.reconnecting();
-				const bool isReconnected = client_auto_reconnect_ex(instance, nullptr);
-				{
-					const std::lock_guard<std::mutex> lock(_taskMutex);
-					_isReconnecting = false;
-				}
-				if (!isReconnected)
+				if (!reconnect())
 					return freerdp_shall_disconnect_context(_context);
-				_observer.connected();
 				continue;
 			}
 			runTasks();
 		}
+		return true;
+	}
+
+	/** @return in how many ms to try again, negative to give up */
+	SSIZE_T Session::Impl::onRetry(freerdp* instance, const char* what, size_t attempt, void* arg)
+	{
+		if (text(what) != "connection")
+			return client_common_retry_dialog(instance, what, attempt, arg);
+
+		/* FreeRDP would wait after the attempt without noticing that the user gives up. */
+		Impl& self = of(instance);
+		std::unique_lock<std::mutex> lock(self._stopMutex);
+		if (attempt > 0)
+			self._stopSignal.wait_for(lock, std::chrono::seconds(5),
+			                          [&] { return self._isStopped.load(); });
+		return self._isStopped ? -1 : 0;
+	}
+
+	bool Session::Impl::reconnect()
+	{
+		{
+			const std::lock_guard<std::mutex> lock(_taskMutex);
+			_isReconnecting = true;
+			_tasks.clear();
+		}
+		if (!_isStopped)
+			_observer.reconnecting();
+
+		/* The screens may have changed. A RemoteApp asks for all of them from the start. */
+		const bool isRemoteApp = flag(FreeRDP_RemoteApplicationMode);
+		if (isRemoteApp && !prepareDesktop())
+			return false;
+		if (!client_auto_reconnect_ex(_context->instance, nullptr))
+			return false;
+
+		Size view;
+		{
+			const std::lock_guard<std::mutex> lock(_taskMutex);
+			_isReconnecting = false;
+			view = _view;
+		}
+		/* They, or the size of the window, may have changed again meanwhile. */
+		if (isRemoteApp)
+			_display.request(windows->screens().monitors());
+		else
+		{
+			_display.setCurrent({ DisplayControl::monitor(number(FreeRDP_DesktopWidth),
+			                                              number(FreeRDP_DesktopHeight),
+			                                              number(FreeRDP_DesktopScaleFactor)) });
+			if ((view.width > 0) && (view.height > 0))
+				requestDesktop(view);
+		}
+		_observer.connected();
 		return true;
 	}
 
@@ -539,8 +646,7 @@ namespace mac
 			return true;
 
 		const auto percent = static_cast<UINT32>(std::lround(screens.scale() * 100));
-		const bool hasOwnScale = number(FreeRDP_DesktopScaleFactor) != 100;
-		if (!hasOwnScale && !freerdp_settings_set_uint32(s, FreeRDP_DesktopScaleFactor, percent))
+		if (!_hasOwnScale && !freerdp_settings_set_uint32(s, FreeRDP_DesktopScaleFactor, percent))
 			return false;
 
 		std::vector<rdpMonitor> monitors;
@@ -561,6 +667,10 @@ namespace mac
 				                                                   monitors.size()))
 					return false;
 			}
+			/* left from a connection with more screens */
+			else if (!freerdp_settings_set_bool(s, FreeRDP_UseMultimon, FALSE) ||
+			         !freerdp_settings_set_uint32(s, FreeRDP_MonitorCount, 0))
+				return false;
 		}
 		else if (flag(FreeRDP_Fullscreen))
 		{
@@ -571,7 +681,7 @@ namespace mac
 		else
 		{
 			/* The size of a window is in points, as everywhere in macOS. */
-			const double factor = hasOwnScale ? 1 : screens.scale();
+			const double factor = _hasOwnScale ? 1 : screens.scale();
 			width = static_cast<UINT32>(std::lround(number(FreeRDP_DesktopWidth) * factor));
 			height = static_cast<UINT32>(std::lround(number(FreeRDP_DesktopHeight) * factor));
 		}
@@ -584,13 +694,16 @@ namespace mac
 			height = static_cast<UINT32>(monitors.front().height);
 		}
 		_display.setCurrent(std::move(monitors));
+		windows->setDesktop(_display.desktop());
 		return freerdp_settings_set_uint32(s, FreeRDP_DesktopWidth, width) &&
 		       freerdp_settings_set_uint32(s, FreeRDP_DesktopHeight, height);
 	}
 
 	bool Session::Impl::preConnect()
 	{
-		return freerdp_settings_set_uint32(settings(), FreeRDP_OsMajorType,
+		/* freerdp_connect() has just forgotten an earlier request to stop. */
+		return !_isStopped &&
+		       freerdp_settings_set_uint32(settings(), FreeRDP_OsMajorType,
 		                                   OSMAJORTYPE_MACINTOSH) &&
 		       freerdp_settings_set_uint32(settings(), FreeRDP_OsMinorType,
 		                                   OSMINORTYPE_MACINTOSH) &&
@@ -773,7 +886,7 @@ namespace mac
 			                        number(FreeRDP_DesktopHeight))
 			            .toDesktop(pointer.position);
 		else
-			point = windows->screens().toDesktop(pointer.position);
+			point = windows->toDesktop(pointer.position);
 
 		if (isExtended)
 			(void)freerdp_client_send_extended_button_event(client(), FALSE, flags, point.x,
@@ -796,8 +909,13 @@ namespace mac
 		if (freerdp_get_state(_context) != CONNECTION_STATE_ACTIVE)
 			return;
 		for (const auto& event : events)
+		{
+			const DWORD scancode =
+			    _remapTable ? freerdp_keyboard_remap_key(_remapTable.get(), event.scancode)
+			                : event.scancode;
 			(void)freerdp_input_send_keyboard_event_ex(_context->input, event.down, event.repeat,
-			                                           event.scancode);
+			                                           scancode);
+		}
 	}
 
 	void Session::Impl::sendFocus()
@@ -1099,7 +1217,7 @@ namespace mac
 
 	void Session::resizeDesktop(const Size& view)
 	{
-		_impl->post([=, impl = _impl.get()] { impl->requestDesktop(view); });
+		_impl->setView(view);
 	}
 
 	/** Runs a function with a window that still exists. */
@@ -1138,8 +1256,8 @@ namespace mac
 			    withWindow(impl, id,
 			               [&](railWindow& window)
 			               {
-				               const Pixel point = impl->windows->screens().toDesktop(pointer);
-				               impl->windows->setLocalRect(window, frame);
+				               const Pixel point = impl->windows->toDesktop(pointer);
+				               impl->windows->finishLocalMove(window, frame);
 				               return impl->rail->finishLocalMove(window, static_cast<UINT16>(kind),
 				                                                  point.x, point.y);
 			               });

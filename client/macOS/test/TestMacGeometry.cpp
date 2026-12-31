@@ -51,9 +51,9 @@ static void testScreens()
 	CHECK(screens.workArea() == (railRect{ 0, 50, 2880, 1610 }));
 
 	/* The pointer counts from the corner of the whole desktop. */
-	const Pixel corner = screens.toDesktop({ 0, 900 });
+	const Pixel corner = screens.toDesktop({ 0, 900 }, screens.desktop());
 	CHECK((corner.x == 3840) && (corner.y == 560));
-	const Pixel outside = screens.toDesktop({ 5000, -5000 });
+	const Pixel outside = screens.toDesktop({ 5000, -5000 }, screens.desktop());
 	CHECK((outside.x == 6719) && (outside.y == 2359));
 
 	const auto monitors = screens.monitors();

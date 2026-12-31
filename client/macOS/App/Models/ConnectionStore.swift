@@ -35,7 +35,8 @@ final class ConnectionStore {
 		}
 	}
 
-	func add(_ settings: ConnectionSettings) {
+	func add(_ connection: ConnectionSettings) {
+		let settings = connection.withoutSecrets
 		recent.removeAll { $0 == settings }
 		recent.insert(settings, at: 0)
 		recent = Array(recent.prefix(Self.limit))

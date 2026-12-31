@@ -108,6 +108,25 @@ namespace mac
 		_current = std::move(monitors);
 	}
 
+	railRect DisplayControl::desktop() const
+	{
+		const std::lock_guard<std::mutex> lock(_mutex);
+		if (_current.empty())
+			return {};
+		INT32 left = INT32_MAX;
+		INT32 top = INT32_MAX;
+		INT32 right = INT32_MIN;
+		INT32 bottom = INT32_MIN;
+		for (const auto& monitor : _current)
+		{
+			left = std::min(left, monitor.x);
+			top = std::min(top, monitor.y);
+			right = std::max(right, monitor.x + monitor.width);
+			bottom = std::max(bottom, monitor.y + monitor.height);
+		}
+		return { left, top, right - left, bottom - top };
+	}
+
 	void DisplayControl::request(std::vector<rdpMonitor> monitors)
 	{
 		const std::lock_guard<std::mutex> lock(_mutex);

@@ -22,6 +22,8 @@
 #include <string>
 
 #include <freerdp/client/cliprdr.h>
+#include <deque>
+
 #include <winpr/clipboard.h>
 
 #include "SessionObserver.hpp"
@@ -74,7 +76,7 @@ namespace mac
 		bool _isReady = false;
 		bool _hasText = false;
 		bool _hasImage = false;
-		UINT32 _requestedFormat = 0;
+		std::deque<UINT32> _requested; /**< formats the server has not sent yet */
 
 		/** The user interface may answer after the connection is gone. */
 		std::shared_ptr<Clipboard*> _self = std::make_shared<Clipboard*>(this);

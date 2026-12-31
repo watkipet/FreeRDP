@@ -120,9 +120,18 @@ class RemoteView: NSView {
 		session.changeModifiers(event.modifierFlags)
 	}
 
-	/// The shortcuts of the menu have a key code of macOS as tag.
+	/// Control and the key of the menu item
 	@objc func sendRemoteShortcut(_ sender: NSMenuItem) {
-		session.sendControlShortcut(UInt16(sender.tag))
+		if let character = sender.keyEquivalent.first {
+			sendControlShortcut(character)
+		}
+	}
+
+	/// The server gets keys by their place, and that of a letter depends on the layout.
+	func sendControlShortcut(_ character: Character) {
+		if let keyCode = KeyboardLayout.keyCode(for: character) {
+			session.sendControlShortcut(keyCode)
+		}
 	}
 
 	@objc func sendSecureAttention(_ sender: Any?) {

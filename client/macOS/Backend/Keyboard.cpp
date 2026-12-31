@@ -56,6 +56,10 @@ namespace mac
 			else if (isIso && (keyCode == APPLE_VK_ANSI_Grave))
 				keyCode = APPLE_VK_ISO_Section;
 
+			/* It has the place of Num Lock, but the number pad of a Mac always types numbers. */
+			if (keyCode == APPLE_VK_ANSI_KeypadClear)
+				return 0;
+
 			const DWORD vk = GetVirtualKeyCodeFromKeycode(keyCode, WINPR_KEYCODE_TYPE_APPLE);
 			if ((vk == 0) || (vk == VK_NONE))
 				return 0;
@@ -176,10 +180,28 @@ namespace mac
 		const uint32_t scancode = toScancode(keyCode, false);
 		if (scancode == 0)
 			return events;
-		events.insert(events.end(), { { RDP_SCANCODE_LCONTROL, true },
-		                              { scancode, true },
-		                              { scancode, false },
-		                              { RDP_SCANCODE_LCONTROL, false } });
+
+		/* Shift or Option may belong to the shortcut of the menu, but not to that of the server.
+		 * Control goes down first and up last: Alt alone would open the menu of a program. */
+		const auto isControl = [](uint32_t key)
+		{ return (key == RDP_SCANCODE_LCONTROL) || (key == RDP_SCANCODE_RCONTROL); };
+		const bool hasControl = std::any_of(_modifiers.begin(), _modifiers.end(), isControl);
+		const auto others = [&](bool down)
+		{
+			for (const uint32_t key : _modifiers)
+			{
+				if (!isControl(key))
+					events.push_back({ key, down });
+			}
+		};
+		if (!hasControl)
+			events.push_back({ RDP_SCANCODE_LCONTROL, true });
+		others(false);
+		events.push_back({ scancode, true });
+		events.push_back({ scancode, false });
+		others(true);
+		if (!hasControl)
+			events.push_back({ RDP_SCANCODE_LCONTROL, false });
 		return events;
 	}
 

@@ -39,10 +39,9 @@ enum MainMenu {
 		menu.addItem(item)
 	}
 
-	private static func item(_ title: String, _ action: Selector, _ key: String = "", _ modifiers: NSEvent.ModifierFlags = .command, tag: Int = 0) -> NSMenuItem {
+	private static func item(_ title: String, _ action: Selector, _ key: String = "", _ modifiers: NSEvent.ModifierFlags = .command) -> NSMenuItem {
 		let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
 		item.keyEquivalentModifierMask = modifiers
-		item.tag = tag
 		return item
 	}
 
@@ -83,9 +82,9 @@ enum MainMenu {
 	private static func remote() -> NSMenu {
 		let shortcut = #selector(RemoteView.sendRemoteShortcut(_:))
 		let menu = NSMenu(title: "Remote")
-		menu.addItem(item("Save", shortcut, "s", tag: 0x01))
-		menu.addItem(item("Print…", shortcut, "p", tag: 0x23))
-		menu.addItem(item("Find…", shortcut, "f", tag: 0x03))
+		menu.addItem(item("Save", shortcut, "s"))
+		menu.addItem(item("Print…", shortcut, "p"))
+		menu.addItem(item("Find…", shortcut, "f"))
 		menu.addItem(.separator())
 		menu.addItem(item("Send Ctrl+Alt+Delete", #selector(RemoteView.sendSecureAttention(_:))))
 		return menu
@@ -107,10 +106,10 @@ enum MainMenu {
 
 /// What the Edit menu means on the server
 extension RemoteView {
-	@objc func undo(_ sender: Any?) { session.sendControlShortcut(0x06) } // Z
-	@objc func redo(_ sender: Any?) { session.sendControlShortcut(0x10) } // Y
-	@objc func cut(_ sender: Any?) { session.sendControlShortcut(0x07) } // X
-	@objc func copy(_ sender: Any?) { session.sendControlShortcut(0x08) } // C
-	@objc func paste(_ sender: Any?) { session.sendControlShortcut(0x09) } // V
-	override func selectAll(_ sender: Any?) { session.sendControlShortcut(0x00) } // A
+	@objc func undo(_ sender: Any?) { sendControlShortcut("z") }
+	@objc func redo(_ sender: Any?) { sendControlShortcut("y") }
+	@objc func cut(_ sender: Any?) { sendControlShortcut("x") }
+	@objc func copy(_ sender: Any?) { sendControlShortcut("c") }
+	@objc func paste(_ sender: Any?) { sendControlShortcut("v") }
+	override func selectAll(_ sender: Any?) { sendControlShortcut("a") }
 }

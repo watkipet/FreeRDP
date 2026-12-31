@@ -24,6 +24,8 @@
 #include <freerdp/client/disp.h>
 #include <freerdp/settings_types.h>
 
+#include "../../rail/rail_window.h"
+
 namespace mac
 {
 	/** Asks the server for another size of the desktop. */
@@ -36,6 +38,8 @@ namespace mac
 
 		/** What the server has or was asked for last. */
 		void setCurrent(std::vector<rdpMonitor> monitors);
+		/** The area these cover. */
+		[[nodiscard]] railRect desktop() const;
 		/** Takes effect in send(). */
 		void request(std::vector<rdpMonitor> monitors);
 		/** One monitor of this size. */
@@ -55,7 +59,7 @@ namespace mac
 		static UINT capabilities(DispClientContext* channel, UINT32 maxMonitors, UINT32 factorA,
 		                         UINT32 factorB);
 
-		std::mutex _mutex;
+		mutable std::mutex _mutex;
 		DispClientContext* _channel = nullptr;
 		bool _isReady = false;
 		std::vector<rdpMonitor> _current;

@@ -129,6 +129,7 @@ struct Fixture
 		windows = std::make_unique<MacRailWindowSystem>(
 		    context, observer, [](const std::function<void()>& task) { task(); });
 		windows->setScreens(ScreenLayout({ { { 0, 0, 100, 50 }, { 0, 0, 100, 40 } } }, 2));
+		windows->setDesktop(windows->screens().desktop());
 	}
 	~Fixture()
 	{
@@ -328,6 +329,46 @@ static void testSurface()
 	region16_uninit(&surface.invalidRegion);
 }
 
+static std::vector<gdiGfxSurface*> surfaces;
+
+/** The graphics pipeline can be faster than the window orders. */
+static void testSurfaceBeforeWindow()
+{
+	Fixture f;
+	CHECK(f.windows->enterRemoteAppMode());
+	std::vector<UINT32> content(16 * 16, 0x00778899);
+	gdiGfxSurface surface = {};
+	surface.surfaceId = 5;
+	surface.width = surface.mappedWidth = 16;
+	surface.height = surface.mappedHeight = 16;
+	surface.scanline = 16 * 4;
+	surface.data = reinterpret_cast<BYTE*>(content.data());
+	surface.windowMapped = TRUE;
+	surface.windowId = 9;
+	region16_init(&surface.invalidRegion);
+	f.windows->surfaceChanged(surface);
+
+	surfaces = { &surface };
+	RdpgfxClientContext gfx = {};
+	InitializeCriticalSection(&gfx.mux);
+	gfx.GetSurfaceIds = [](RdpgfxClientContext*, UINT16** ids, UINT16* count) -> UINT
+	{
+		*ids = static_cast<UINT16*>(calloc(1, sizeof(UINT16)));
+		(*ids)[0] = 5;
+		*count = 1;
+		return CHANNEL_RC_OK;
+	};
+	gfx.GetSurfaceData = [](RdpgfxClientContext*, UINT16 id) -> void*
+	{ return (id == 5) ? surfaces[0] : nullptr; };
+	f.gdi.gfx = &gfx;
+	const railWindow& window = f.open(9, { 0, 0, 16, 16 });
+	CHECK(window.surfaceId == 5);
+	CHECK(pixel(f.observer.pictures[9], 15, 15) == 0xFF778899);
+	f.gdi.gfx = nullptr;
+	DeleteCriticalSection(&gfx.mux);
+	region16_uninit(&surface.invalidRegion);
+}
+
 /** Menus have rounded corners and shadows, but not every server tells how opaque they are. */
 static void testTransparency()
 {
@@ -422,6 +463,7 @@ int main()
 	testWindowOnDesktop();
 	testMinimized();
 	testSurface();
+	testSurfaceBeforeWindow();
 	testTransparency();
 	testActivation();
 	testLocalMove();

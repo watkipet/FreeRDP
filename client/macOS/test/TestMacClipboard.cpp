@@ -150,6 +150,16 @@ int main()
 	CHECK(observer.receivedKind == ClipboardKind::Image);
 	CHECK(observer.received == bmp());
 
+	/* two copies in a row: the first one is out of date before it arrives */
+	observer.received.clear();
+	offer(channel, { CF_UNICODETEXT });
+	offer(channel, { CF_DIB });
+	answer(channel, utf16(u"old"));
+	CHECK(observer.received.empty());
+	answer(channel, response);
+	CHECK(observer.receivedKind == ClipboardKind::Image);
+	CHECK(observer.received == bmp());
+
 	/* one direction only */
 	requested = 0;
 	clipboard.attach(&channel, CLIPRDR_FLAG_LOCAL_TO_REMOTE);

@@ -367,6 +367,14 @@ namespace mac
 			damageAll(self);
 	}
 
+	void MacRailWindowSystem::finishLocalMove(railWindow& window, const Rect& frame)
+	{
+		auto& self = cast(window);
+		setLocalRect(window, frame);
+		self.frameRevision++;
+		publish(self);
+	}
+
 	/* --- all windows -------------------------------------------------------------------------- */
 
 	void MacRailWindowSystem::setRemoteAppMode(bool enabled)
@@ -476,6 +484,18 @@ namespace mac
 		_screens = screens;
 	}
 
+	void MacRailWindowSystem::setDesktop(const railRect& desktop)
+	{
+		const std::lock_guard<std::recursive_mutex> lock(_mutex);
+		_desktop = desktop;
+	}
+
+	Pixel MacRailWindowSystem::toDesktop(const Point& point) const
+	{
+		const std::lock_guard<std::recursive_mutex> lock(_mutex);
+		return _screens.toDesktop(point, _desktop);
+	}
+
 	ScreenLayout MacRailWindowSystem::screens() const
 	{
 		const std::lock_guard<std::recursive_mutex> lock(_mutex);
@@ -540,7 +560,7 @@ namespace mac
 		const rdpGdi* gdi = _context->gdi;
 		if (!gdi || !gdi->primary_buffer)
 			return;
-		const railRect desktop = _screens.desktop();
+		const railRect& desktop = _desktop;
 		FrameSource source;
 		source.data = gdi->primary_buffer;
 		source.stride = gdi->stride;
@@ -558,6 +578,33 @@ namespace mac
 		_post([this, id] { redraw(id); });
 	}
 
+	/** The surface may have been there before the window. */
+	void MacRailWindowSystem::adoptSurface(Window& window, RdpgfxClientContext* gfx)
+	{
+		UINT16* ids = nullptr;
+		UINT16 count = 0;
+		if (!gfx->GetSurfaceIds || (gfx->GetSurfaceIds(gfx, &ids, &count) != CHANNEL_RC_OK))
+			return;
+		for (UINT16 i = 0; i < count; i++)
+		{
+			const auto* surface =
+			    static_cast<const gdiGfxSurface*>(gfx->GetSurfaceData(gfx, ids[i]));
+			if (surface && surface->windowMapped && (surface->windowId == window.windowId))
+				useSurface(window, *surface);
+		}
+		free(ids);
+	}
+
+	void MacRailWindowSystem::useSurface(Window& window, const gdiGfxSurface& surface)
+	{
+		if (window.surfaceId == surface.surfaceId)
+			return;
+		window.surfaceId = surface.surfaceId;
+		window.showsDesktop = false;
+		window.hasAlpha = false;
+		damageAll(window);
+	}
+
 	void MacRailWindowSystem::redraw(UINT64 id)
 	{
 		rdpGdi* gdi = _context->gdi;
@@ -571,6 +618,8 @@ namespace mac
 			const auto found = _windows.find(id);
 			if (found == _windows.end())
 				return;
+			if (!hasSurface(found->second->surfaceId))
+				adoptSurface(*found->second, gfx);
 			const UINT32 surfaceId = found->second->surfaceId;
 			if (hasSurface(surfaceId))
 			{
@@ -603,13 +652,7 @@ namespace mac
 		}
 
 		Window& window = *found->second;
-		if (window.surfaceId != surface.surfaceId)
-		{
-			window.surfaceId = surface.surfaceId;
-			window.showsDesktop = false;
-			window.hasAlpha = false;
-			damageAll(window);
-		}
+		useSurface(window, surface);
 
 		UINT32 count = 0;
 		const RECTANGLE_16* rects = region16_rects(&surface.invalidRegion, &count);
@@ -666,7 +709,7 @@ namespace mac
 			return;
 		}
 
-		const railRect desktop = _screens.desktop();
+		const railRect& desktop = _desktop;
 		for (const auto& [id, window] : _windows)
 		{
 			if (hasSurface(window->surfaceId))

@@ -70,7 +70,7 @@ namespace mac
 			return _desktop;
 		}
 		/** Relative to the whole desktop and inside of it. */
-		[[nodiscard]] Pixel toDesktop(const Point& point) const;
+		[[nodiscard]] Pixel toDesktop(const Point& point, const railRect& desktop) const;
 		[[nodiscard]] railRect workArea() const;
 		[[nodiscard]] std::vector<rdpMonitor> monitors() const;
 

@@ -135,6 +135,7 @@ static NSCursor *toCursor(const mac::Cursor &cursor)
 	{
 		_windowID = window.id;
 		_kind = static_cast<RDPMoveKind>(kind);
+		_grab = NSMakePoint(grab.x, grab.y);
 		_move = std::make_unique<mac::LocalMove>(window, kind, grab);
 	}
 	return self;

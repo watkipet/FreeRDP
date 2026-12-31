@@ -50,6 +50,9 @@ static void testKeys()
 	/* It was pressed in another window */
 	CHECK(keyboard.key(APPLE_VK_ANSI_A, false, false, false).empty());
 
+	/* would be Num Lock */
+	CHECK(keyboard.key(APPLE_VK_ANSI_KeypadClear, true, false, false).empty());
+
 	/* extended */
 	CHECK(keyboard.key(APPLE_VK_LeftArrow, true, false, false) == down(RDP_SCANCODE_LEFT));
 	CHECK(keyboard.key(APPLE_VK_Return, true, false, false) == down(RDP_SCANCODE_RETURN));
@@ -104,6 +107,17 @@ static void testCommand()
 	CHECK(keyboard.modifiers(leftCommand).empty());
 	CHECK(keyboard.controlShortcut(APPLE_VK_ANSI_C) == copy);
 	CHECK(keyboard.modifiers(0).empty());
+
+	/* Command-Shift-Z is Control-Y */
+	(void)keyboard.modifiers(leftCommand | leftShift);
+	CHECK(keyboard.controlShortcut(APPLE_VK_ANSI_Y) ==
+	      (KeyEvents{ { RDP_SCANCODE_LCONTROL, true },
+	                  { RDP_SCANCODE_LSHIFT, false },
+	                  { RDP_SCANCODE_KEY_Y, true },
+	                  { RDP_SCANCODE_KEY_Y, false },
+	                  { RDP_SCANCODE_LSHIFT, true },
+	                  { RDP_SCANCODE_LCONTROL, false } }));
+	CHECK(keyboard.modifiers(0) == up(RDP_SCANCODE_LSHIFT));
 }
 
 static void testRelease()

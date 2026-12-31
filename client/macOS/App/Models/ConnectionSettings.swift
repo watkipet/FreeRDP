@@ -93,6 +93,54 @@ struct ConnectionSettings: Codable, Equatable {
 		return request
 	}
 
+	/// The same without anything that signs in. That must not end up in a file.
+	var withoutSecrets: ConnectionSettings {
+		var result = self
+		result.gateway = Self.removingSecrets(fromList: gateway)
+		let arguments = Self.split(extraArguments)
+		var harmless: [String] = []
+		var isValueNext = false
+		for argument in arguments {
+			/* -p secret is the same as /p:secret */
+			let isValue = isValueNext && !"/-+".contains(argument.first ?? " ")
+			isValueNext = false
+			if isValue {
+				continue
+			}
+			if let rest = Self.removingSecrets(fromArgument: argument) {
+				harmless.append(rest)
+			} else {
+				isValueNext = !argument.contains(":")
+			}
+		}
+		if harmless != arguments {
+			result.extraArguments = harmless.map { $0.contains(where: \.isWhitespace) ? "\"\($0)\"" : $0 }.joined(separator: " ")
+		}
+		return result
+	}
+
+	/// Options whose value is a secret or can contain one
+	private static let secretOptions: Set<String> = [
+		"p", "gp", "gat", "pth", "pass-the-hash", "reconnect-cookie", "assistance", "azure", "proxy", "pcb", "args-from", "from-stdin"
+	]
+
+	private static func removingSecrets(fromArgument argument: String) -> String? {
+		let parts = argument.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+		let name = parts[0].drop { "/-+".contains($0) }.lowercased()
+		if secretOptions.contains(name) {
+			return nil
+		}
+		return parts.count < 2 ? argument : "\(parts[0]):\(removingSecrets(fromList: String(parts[1])))"
+	}
+
+	/// Removes the secrets from a value such as host,u:user,p:password.
+	private static func removingSecrets(fromList list: String) -> String {
+		let prefixes = ["p:", "pin:", "access-token:", "password:"]
+		return list.split(separator: ",", omittingEmptySubsequences: false).filter { part in
+			!prefixes.contains { part.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix($0) }
+		}.joined(separator: ",")
+	}
+
 	/// Splits a line at spaces. Double quotes keep spaces together.
 	static func split(_ line: String) -> [String] {
 		var result: [String] = []
