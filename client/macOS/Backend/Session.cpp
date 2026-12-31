@@ -251,6 +251,7 @@ namespace mac
 		}
 		static void onChannelConnected(void* context, const ChannelConnectedEventArgs* event);
 		static void onChannelDisconnected(void* context, const ChannelDisconnectedEventArgs* event);
+		static int onLogonInfo(freerdp* instance, UINT32 data, UINT32 type);
 		static BOOL onEndPaint(rdpContext* context);
 		static BOOL onDesktopResize(rdpContext* context);
 		static BOOL onPlaySound(rdpContext* context, const PLAY_SOUND_UPDATE* sound);
@@ -335,6 +336,7 @@ namespace mac
 		instance->PreConnect = [](freerdp* i) -> BOOL { return of(i).preConnect(); };
 		instance->PostConnect = [](freerdp* i) -> BOOL { return of(i).postConnect(); };
 		instance->PostDisconnect = [](freerdp* i) { gdi_free(i); };
+		instance->LogonErrorInfo = onLogonInfo;
 		instance->AuthenticateEx = onAuthenticate;
 		instance->VerifyCertificateEx = onVerify;
 		instance->VerifyChangedCertificateEx = onVerifyChanged;
@@ -928,7 +930,8 @@ namespace mac
 
 	void Session::Impl::requestDesktop(const Size& view)
 	{
-		if (!flag(FreeRDP_DynamicResolutionUpdate) || windows->isRemoteAppMode())
+		/* A RemoteApp needs the size of the screens, also while the sign-in screen is visible. */
+		if (!flag(FreeRDP_DynamicResolutionUpdate) || flag(FreeRDP_RemoteApplicationMode))
 			return;
 		const double scale = windows->screens().scale();
 		_display.request(static_cast<UINT32>(std::lround(std::max(view.width, 0.0) * scale)),
@@ -947,6 +950,18 @@ namespace mac
 	                                          const ChannelDisconnectedEventArgs* event)
 	{
 		of(static_cast<rdpContext*>(context)).channelDisconnected(*event);
+	}
+
+	/** The server shows a message or a question before the program starts, for example that somebody
+	 *  is signed in already. It is a part of the desktop, and waits for an answer. */
+	int Session::Impl::onLogonInfo(freerdp* instance, UINT32 data, UINT32 type)
+	{
+		const int rc = client_cli_logon_error_info(instance, data, type);
+		Impl& self = of(instance);
+		if ((rc > 0) && (type != LOGON_MSG_SESSION_CONTINUE) &&
+		    self.flag(FreeRDP_RemoteApplicationMode))
+			(void)self.windows->leaveRemoteAppMode();
+		return rc;
 	}
 
 	BOOL Session::Impl::onEndPaint(rdpContext* context)

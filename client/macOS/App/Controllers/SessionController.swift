@@ -137,6 +137,10 @@ final class SessionController: NSObject, RDPSessionDelegate {
 		desktopIsWanted = visible
 		if !visible {
 			desktop?.setVisible(false)
+			/* The program starts after a question of the sign-in screen. */
+			if windows.isEmpty {
+				showProgress()
+			}
 		}
 	}
 
