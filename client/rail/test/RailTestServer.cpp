@@ -598,7 +598,8 @@ namespace
 		{
 			const RECTANGLE_16 rect = { x, y, static_cast<UINT16>(x + 160),
 				                        static_cast<UINT16>(y + 110) };
-			open({ _nextId++, "Menu", rect, 0xFFF0F0F0, true });
+			/* translucent, with premultiplied colors */
+			open({ _nextId++, "Menu", rect, 0xC0B0B0B0, true });
 		}
 		else if (fromRight <= 30)
 			close(window->id);

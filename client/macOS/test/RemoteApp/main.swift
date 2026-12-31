@@ -190,6 +190,20 @@ final class RemoteAppTest {
 		await close(one, two)
 	}
 
+	/// It is behind the menu, without the border of 5 pixels, and stays at the top like the picture.
+	private func checkBlur(of menu: RemoteWindow) {
+		guard let content = menu.contentView, let blur = content.subviews.lazy.compactMap({ $0 as? NSVisualEffectView }).first else {
+			check(false, "the menu has a blurred background")
+			return
+		}
+		let border = 5 / scale
+		check(!blur.isHidden && blur.frame == content.bounds.insetBy(dx: border, dy: border), "the blur is behind the menu only")
+		let size = content.frame.size
+		content.setFrameSize(NSSize(width: size.width, height: size.height + 40))
+		check(content.bounds.maxY - blur.frame.maxY == border, "the blur stays at the top when the menu grows")
+		content.setFrameSize(size)
+	}
+
 	private func clickMenu(in window: RemoteWindow) async {
 		await click(window, 600, 500)
 		await wait("the server gets the click at the right place") { log.contains("button 0x9000 at 600,500") && log.contains("button 0x1000 at 600,500") }
@@ -199,7 +213,8 @@ final class RemoteAppTest {
 		check(isAt(menu, 600, 500, 160, 110), "the menu is at the pointer")
 		check(window.isKeyWindow && NSApp.keyWindow === window, "the menu does not take the focus")
 		check(menu.level > window.level, "the menu is above the windows")
-		check(pixel(menu, 80, 55) == 0xFFF0F0F0, "the menu has its picture")
+		check(pixel(menu, 80, 55) == (mode == "gfx" ? 0xC0B0B0B0 : 0xFFB0B0B0), "the menu has its picture")
+		if mode == "gfx" { checkBlur(of: menu) }
 		if mode == "gfx" { check(pixel(menu, 1, 1) >> 24 == 0x40, "the border of the menu is translucent") }
 		await click(menu, 650, 550)
 		await wait("the next click closes the menu") { !windows.contains(where: \.isPopup) }
@@ -253,7 +268,7 @@ final class RemoteAppTest {
 		await settle()
 		check(isAt(one, 320, 220, 600, 400), "the window moved with the pointer")
 		check(one.isKeyWindow, "the click activated the window")
-		check(dockColor == "green", "the icon in the Dock is that of this window now")
+		await wait("the icon in the Dock is that of this window now") { dockColor == "green" }
 		check(order.firstIndex(of: one)! < order.firstIndex(of: two)!, "the active window is in front")
 
 		await drag(one, from: (917, 617), to: (1017, 717))
@@ -308,9 +323,18 @@ final class RemoteAppTest {
 		await settle()
 		check(windows.isEmpty, "the program has not started yet")
 		check(log.contains("the server asks"), "the server waits for an answer")
+		await wait("it is in the picture") { pixel(window, 200, 200) == 0xFF4060A0 }
+		var hasProgress = false
+		let observer = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: nil) { notification in
+			MainActor.assumeIsolated {
+				if let key = NSApp.keyWindow, !(key is RemoteWindow), !(key.contentView is DesktopView) { hasProgress = true }
+			}
+		}
+		defer { NotificationCenter.default.removeObserver(observer) }
 		await clickMiddle(of: window)
 		await wait("the program starts after the answer", seconds: 10) { log.contains("the user answers") && windows.count == 2 }
 		check(desktopWindow == nil, "the question is gone")
+		check(hasProgress, "the progress was visible until the program started")
 		windows.forEach { $0.performClose(nil) }
 		await wait("the session ends") { end != nil }
 	}

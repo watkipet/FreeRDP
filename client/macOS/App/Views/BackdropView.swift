@@ -35,6 +35,8 @@ final class BackdropView: NSView {
 		/* A menu never belongs to the active window. */
 		blur.state = .active
 		blur.isHidden = true
+		/* The picture starts at the top. */
+		blur.autoresizingMask = [.minYMargin]
 		addSubview(blur)
 		picture.frame = bounds
 		picture.autoresizingMask = [.width, .height]

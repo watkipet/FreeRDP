@@ -114,6 +114,7 @@ final class SessionController: NSObject, RDPSessionDelegate {
 
 	func sessionWillReconnect(_ session: RDPSession) {
 		model?.status = "The connection was lost. Reconnecting…"
+		hasShownWindow = false
 		showProgress()
 	}
 
@@ -125,8 +126,8 @@ final class SessionController: NSObject, RDPSessionDelegate {
 		windows.values.forEach { $0.remove() }
 		windows = [:]
 		icons = [:]
-		dockIcon = nil
-		if session.isRemoteApp {
+		if Self.dockOwner === self {
+			Self.dockOwner = nil
 			NSApp.applicationIconImage = nil
 		}
 		ended(self, error)
@@ -142,13 +143,15 @@ final class SessionController: NSObject, RDPSessionDelegate {
 		desktopIsWanted = visible
 		if !visible {
 			desktop?.setVisible(false)
-			/* The program starts after a question of the sign-in screen. */
-			if windows.isEmpty {
+			/* The program starts after a question of the sign-in screen. Later the desktop only covers it,
+			 * and it may have no window at all. */
+			if !hasShownWindow {
 				showProgress()
 			}
 		}
 	}
 
+	private var hasShownWindow = false
 	/// The window waits for its first picture.
 	private var desktopIsWanted = false
 	private var desktopSize = NSSize(width: 1024, height: 768)
@@ -173,6 +176,7 @@ final class SessionController: NSObject, RDPSessionDelegate {
 			/* AppKit decides about the kind of a window once and for all. */
 			if window.isPopup == info.isPopup {
 				window.apply(info)
+				updateDockIcon()
 				return
 			}
 			window.remove()
@@ -196,6 +200,7 @@ final class SessionController: NSObject, RDPSessionDelegate {
 			}
 			/* After that, or AppKit would choose a key window itself. */
 			hideProgress()
+			hasShownWindow = true
 			updateDockIcon()
 		}
 	}
@@ -208,16 +213,21 @@ final class SessionController: NSObject, RDPSessionDelegate {
 	/// The program stands for itself in the Dock. Others may run beside it that nobody sees, such as those
 	/// Windows starts for every user: their windows are hidden or far off the screens.
 	private func updateDockIcon() {
-		guard let activeWindow, let icon = programIcon ?? icons[activeWindow], icon !== dockIcon, let window = windows[activeWindow],
-		      window.isOnScreen, !window.isPopup, let frame = window.window?.frame,
+		let isOwner = Self.dockOwner === self
+		guard isOwner || isActive || Self.dockOwner == nil,
+		      let activeWindow, let icon = programIcon ?? icons[activeWindow], !isOwner || icon !== dockIcon,
+		      let window = windows[activeWindow], window.isOnScreen, !window.isPopup, let frame = window.window?.frame,
 		      NSScreen.screens.contains(where: { $0.frame.intersects(frame) })
 		else { return }
+		Self.dockOwner = self
 		dockIcon = icon
 		NSApp.applicationIconImage = icon
 	}
 
 	private var icons: [UInt64: NSImage] = [:]
 	private var dockIcon: NSImage?
+	/// All sessions share the Dock: it shows the program that the user worked with last.
+	private static weak var dockOwner: SessionController?
 
 	func session(_ session: RDPSession, didBegin move: RDPLocalMove) {
 		windows[move.windowID]?.begin(move)
@@ -276,6 +286,7 @@ final class SessionController: NSObject, RDPSessionDelegate {
 			self.isActive = isActive
 			if isActive {
 				session.focusGained(NSEvent.modifierFlags)
+				updateDockIcon()
 			} else {
 				session.focusLost()
 				if let lastKey {

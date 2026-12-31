@@ -51,7 +51,8 @@ final class DesktopWindowController: NSWindowController, NSWindowDelegate {
 		guard let window, visible != window.isVisible else { return }
 		if visible {
 			window.makeKeyAndOrderFront(nil)
-			if session.isFullScreen && !window.styleMask.contains(.fullScreen) {
+			/* For a RemoteApp it only shows a question for a moment. */
+			if session.isFullScreen && !session.isRemoteApp && !window.styleMask.contains(.fullScreen) {
 				window.toggleFullScreen(nil)
 			}
 		} else {
