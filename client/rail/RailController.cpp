@@ -468,7 +468,10 @@ UINT RailController::serverExecuteResult(RailClientContext* rail,
 	WLog_ERR(TAG, "RAIL exec error: execResult=%s [0x%04" PRIx16 "] NtError=0x%08" PRIx32,
 	         executeResultName(result->execResult), result->execResult, result->rawResult);
 	if (!freerdp_settings_get_bool(self->_context->settings, FreeRDP_RemoteApplicationExecFromPipe))
+	{
+		self->_windowSystem.applicationFailed(result->execResult);
 		freerdp_abort_connect_context(self->_context);
+	}
 	return CHANNEL_RC_OK;
 }
 

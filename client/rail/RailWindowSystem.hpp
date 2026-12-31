@@ -100,4 +100,8 @@ class RailWindowSystem
 	{
 		return false;
 	}
+	/** The server could not start the program, the connection ends. @param result RAIL_EXEC_E_* */
+	virtual void applicationFailed(UINT16 /*result*/)
+	{
+	}
 };
