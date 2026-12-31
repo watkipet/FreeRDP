@@ -45,6 +45,7 @@ set(SOURCES
     Models/ConnectionStore.swift
     Models/KeyboardLayout.swift
     Models/SessionModel.swift
+    Views/BackdropView.swift
     Views/ConnectionForm.swift
     Views/DesktopView.swift
     Views/RemoteView.swift

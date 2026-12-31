@@ -31,6 +31,7 @@ final class RemoteWindowController: NSWindowController, NSWindowDelegate {
 	private let session: RDPSession
 	private let remoteWindow: RemoteWindow
 	private let remoteView: RemoteWindowView
+	private let backdrop: BackdropView?
 	private(set) var info: RDPWindowInfo
 
 	private var frameRevision: UInt64 = 0
@@ -48,10 +49,11 @@ final class RemoteWindowController: NSWindowController, NSWindowDelegate {
 		self.info = info
 		remoteWindow = RemoteWindow(isPopup: info.isPopup)
 		remoteView = RemoteWindowView(session: session)
+		backdrop = info.isPopup ? BackdropView(picture: remoteView) : nil
 		super.init(window: remoteWindow)
 
 		remoteView.setCursor(cursor)
-		remoteWindow.contentView = remoteView
+		remoteWindow.contentView = backdrop ?? remoteView
 		remoteWindow.initialFirstResponder = remoteView
 		remoteWindow.delegate = self
 		remoteWindow.requestClose = { [unowned self] in self.session.closeWindow(self.info.windowID) }
@@ -91,6 +93,7 @@ final class RemoteWindowController: NSWindowController, NSWindowDelegate {
 	func show(_ frame: RDPFrame, scale: CGFloat) {
 		let isResized = remoteView.remoteFrame.map { $0.surface.width != frame.surface.width || $0.surface.height != frame.surface.height } ?? true
 		remoteView.show(frame, scale: scale)
+		backdrop?.pictureChanged(scale: scale)
 		hasContent = true
 		updateVisibility(isStateNew: false)
 		if isResized {
