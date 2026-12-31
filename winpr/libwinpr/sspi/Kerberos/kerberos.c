@@ -1341,9 +1341,11 @@ static SECURITY_STATUS SEC_ENTRY kerberos_InitializeSecurityContextA(
 				goto cleanup;
 			}
 
+			/* A user-to-user ticket only fits the TGT the server sent just now. In the cache it would
+			 * be taken for an ordinary ticket of the service, which the server then rejects. */
 			if (krb_log_exec(krb5_get_credentials, credentials->ctx,
-			                 context->u2u ? KRB5_GC_USER_USER : 0, credentials->ccache, &in_creds,
-			                 &creds))
+			                 context->u2u ? (KRB5_GC_USER_USER | KRB5_GC_NO_STORE) : 0,
+			                 credentials->ccache, &in_creds, &creds))
 			{
 				status = SEC_E_NO_CREDENTIALS;
 				goto cleanup;
