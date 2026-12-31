@@ -266,6 +266,17 @@ extern "C"
 
 	FREERDP_API int freerdp_detect_keyboard_layout_from_system_locale(DWORD* keyboardLayoutId);
 
+#if defined(__APPLE__)
+	/** @brief Get the keyboard layout ID of the input source the user selected in macOS
+	 *
+	 *  Only available on macOS. Call it on the main thread.
+	 *
+	 *  @param keyboardLayoutId receives the layout, unchanged if there is none for the input source
+	 *  @since version 3.36.0
+	 */
+	FREERDP_API int freerdp_detect_keyboard_layout_from_cf(DWORD* keyboardLayoutId);
+#endif
+
 	/** @brief Try to guess the keyboard layout ID from a given locale string (e.g. de_AT)
 	 *
 	 *  @param localestr The locale string to use for detection
