@@ -176,7 +176,6 @@ struct xf_context
 	xfAppWindow* appWindow;
 	xfPointer* pointer;
 	xfWorkArea workArea;
-	xfWorkArea railWorkArea;
 	xfFullscreenMonitors fullscreenMonitors;
 	int current_desktop;
 	BOOL remote_app;
@@ -302,7 +301,7 @@ struct xf_context
 	RailClientContext* rail;
 	wHashTable* railWindows;
 	XContext railWindowContext; /* X11 window handle -> xfAppWindow of railWindows */
-	xfRailIconCache* railIconCache;
+	xfRail* railClient;
 	/* gdi's DeleteSurface, wrapped with software GDI to detach RemoteApp windows */
 	pcRdpgfxDeleteSurface gdiDeleteSurface;
 
@@ -345,6 +344,11 @@ struct xf_context
 	GDI_RGN exposedArea;
 	Window exposedWindow;
 };
+
+#ifdef __cplusplus
+extern "C"
+{
+#endif
 
 BOOL xf_create_window(xfContext* xfc);
 void xf_destroy_window(xfContext* xfc);
@@ -440,5 +444,9 @@ void xf_draw_screen_(xfContext* xfc, int x, int y, int w, int h, const char* fkt
 BOOL xf_keyboard_update_modifier_map(xfContext* xfc);
 
 FREERDP_API int xf_exit_code_from_disconnect_reason(DWORD reason);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* FREERDP_CLIENT_X11_FREERDP_H */

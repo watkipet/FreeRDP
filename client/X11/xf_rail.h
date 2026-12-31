@@ -25,6 +25,7 @@
 #include <X11/X.h>
 #include <X11/Xlib.h>
 
+#include "../rail/rail_window.h"
 #include "xf_types.h"
 
 enum xf_localmove_state
@@ -48,54 +49,15 @@ typedef struct xf_localmove xfLocalMove;
 
 struct xf_app_window
 {
+	railWindow rail; /* what the server says about the window, has to be the first member */
 	xfContext* xfc;
 
 	int x;
 	int y;
 	int width;
 	int height;
-	char* title;
-
-	UINT32 surfaceId;
-	UINT64 windowId;
-	UINT32 ownerWindowId;
-
-	UINT32 dwStyle;
-	UINT32 dwExStyle;
-	UINT32 showState;
-	BOOL windowStyleKnown;
-	BOOL resizeCapabilityKnown;
-	BOOL canResize;
-	BOOL hasServerFrame;
-	BOOL minMaxInfoKnown;
-	RAIL_MINMAXINFO_ORDER minMaxInfo;
-
-	INT32 clientOffsetX;
-	INT32 clientOffsetY;
-	UINT32 clientAreaWidth;
-	UINT32 clientAreaHeight;
-
-	INT32 windowOffsetX;
-	INT32 windowOffsetY;
-	INT32 windowClientDeltaX;
-	INT32 windowClientDeltaY;
-	UINT32 windowWidth;
-	UINT32 windowHeight;
-	UINT32 numWindowRects;
-	RECTANGLE_16* windowRects;
-
-	INT32 visibleOffsetX;
-	INT32 visibleOffsetY;
-	UINT32 numVisibilityRects;
-	RECTANGLE_16* visibilityRects;
-
 	UINT32 localWindowOffsetCorrX;
 	UINT32 localWindowOffsetCorrY;
-
-	UINT32 resizeMarginLeft;
-	UINT32 resizeMarginTop;
-	UINT32 resizeMarginRight;
-	UINT32 resizeMarginBottom;
 
 	GC gc;
 	int shmid;
@@ -107,7 +69,6 @@ struct xf_app_window
 	BOOL is_transient;
 	BOOL override_redirect;
 	xfLocalMove local_move;
-	BYTE rail_state;
 	BOOL maxVert;
 	BOOL maxHorz;
 	BOOL minimized;
@@ -116,8 +77,6 @@ struct xf_app_window
 	/* Surface updates were skipped while the X window was unmapped, the next
 	 * paint has to cover the whole window. */
 	BOOL surfaceStale;
-	/* Timestamp of the last accepted WINDOW_ORDER_FIELD_WND_SIZE update. */
-	UINT64 lastWndSizeUpdate;
 
 	Pixmap pixmap;
 	UINT32 pixmapWidth;
@@ -125,7 +84,13 @@ struct xf_app_window
 	XImage* image;
 };
 typedef struct xf_app_window xfAppWindow;
-typedef struct xf_rail_icon_cache xfRailIconCache;
+/* RemoteApp logic of all clients with X11 as its windowing system, see xf_rail.cpp */
+typedef struct xf_rail xfRail;
+
+#ifdef __cplusplus
+extern "C"
+{
+#endif
 
 WINPR_ATTR_NODISCARD
 BOOL xf_rail_paint(xfContext* xfc, const RECTANGLE_16* rect);
@@ -139,27 +104,12 @@ BOOL xf_rail_send_client_system_command(xfContext* xfc, UINT64 windowId, UINT16 
 WINPR_ATTR_NODISCARD
 BOOL xf_rail_schedule_workarea(xfContext* xfc);
 
-WINPR_ATTR_NODISCARD
-BOOL xf_rail_send_activate(xfContext* xfc, Window xwindow, BOOL enabled);
-
-WINPR_ATTR_NODISCARD
-BOOL xf_rail_window_can_resize(const xfAppWindow* appWindow);
-
-void xf_rail_update_window_style(xfAppWindow* appWindow, UINT32 style, UINT32 extendedStyle);
-
 BOOL xf_rail_adjust_position(xfContext* xfc, xfAppWindow* appWindow);
 
 BOOL xf_rail_end_local_move(xfContext* xfc, xfAppWindow* appWindow);
 
 WINPR_ATTR_NODISCARD
-BOOL xf_rail_enable_remoteapp_mode(xfContext* xfc);
-
-WINPR_ATTR_NODISCARD
 BOOL xf_rail_disable_remoteapp_mode(xfContext* xfc);
-
-WINPR_ATTR_NODISCARD
-xfAppWindow* xf_rail_add_window(xfContext* xfc, UINT64 id, INT32 x, INT32 y, UINT32 width,
-                                UINT32 height, UINT32 surfaceId);
 
 #define xf_rail_return_window(window, alreadyLocked, keepX11Lock)                           \
 	xf_rail_return_windowFrom((window), (alreadyLocked), (keepX11Lock), __FILE__, __func__, \
@@ -175,11 +125,12 @@ WINPR_ATTR_MALLOC(xf_rail_return_windowFrom, 1)
 xfAppWindow* xf_rail_get_windowFrom(xfContext* xfc, UINT64 id, BOOL alreadyLocked, BOOL haveX11Lock,
                                     const char* file, const char* fkt, size_t line);
 
-WINPR_ATTR_NODISCARD
-BOOL xf_rail_del_window(xfContext* xfc, UINT64 id);
-
 int xf_rail_init(xfContext* xfc, RailClientContext* rail);
 
 int xf_rail_uninit(xfContext* xfc, RailClientContext* rail);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* FREERDP_CLIENT_X11_RAIL_H */

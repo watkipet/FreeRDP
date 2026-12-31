@@ -21,7 +21,7 @@ if(NOT FREERDP_DEFAULT_PROJECT_VERSION)
   set(FREERDP_DEFAULT_PROJECT_VERSION "1.0.0.0")
 endif()
 
-project(xfreerdp-client LANGUAGES C VERSION ${FREERDP_DEFAULT_PROJECT_VERSION})
+project(xfreerdp-client LANGUAGES C CXX VERSION ${FREERDP_DEFAULT_PROJECT_VERSION})
 
 message("project ${PROJECT_NAME} is using version ${PROJECT_VERSION}")
 
@@ -29,9 +29,11 @@ set(MODULE_NAME "xfreerdp")
 
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/)
 include(ProjectCStandard)
+include(ProjectCXXStandard)
 include(CommonConfigOptions)
 
 include(ConfigureFreeRDP)
+include(CXXCompilerFlags)
 
 find_package(X11 REQUIRED)
 
@@ -46,7 +48,7 @@ set(SRCS
     xf_x11_utils.c
     xf_gfx.c
     xf_gfx.h
-    xf_rail.c
+    xf_rail.cpp
     xf_rail.h
     xf_input.c
     xf_input.h
@@ -96,7 +98,7 @@ else()
 endif()
 target_include_directories(${PROJECT_NAME} INTERFACE $<INSTALL_INTERFACE:include>)
 
-set(PRIV_LIBS ${X11_LIBRARIES})
+set(PRIV_LIBS freerdp-client-rail ${X11_LIBRARIES})
 
 find_package(X11 REQUIRED)
 if(X11_XShm_FOUND)

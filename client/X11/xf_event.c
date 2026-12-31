@@ -774,7 +774,7 @@ static BOOL xf_event_ClientMessage(xfContext* xfc, const XClientMessageEvent* ev
 			xfAppWindow* appWindow = xf_AppWindowFromX11Window(xfc, event->window, FALSE);
 
 			if (appWindow)
-				rc = xf_rail_send_client_system_command(xfc, appWindow->windowId, SC_CLOSE);
+				rc = xf_rail_send_client_system_command(xfc, appWindow->rail.windowId, SC_CLOSE);
 			xf_rail_return_window(appWindow, FALSE, FALSE);
 			return rc;
 		}
@@ -959,12 +959,12 @@ static BOOL xf_event_MapNotify(xfContext* xfc, const XMapEvent* event, BOOL app)
 			 * Doing this here would inhibit the ability to restore a maximized window
 			 * that is minimized back to the maximized state
 			 */
-			// xf_rail_send_client_system_command(xfc, appWindow->windowId, SC_RESTORE);
+			// xf_rail_send_client_system_command(xfc, appWindow->rail.windowId, SC_RESTORE);
 			appWindow->is_mapped = TRUE;
 			if (appWindow->surfaceStale)
 			{
-				const UINT64 windowId = appWindow->windowId;
-				const UINT32 surfaceId = appWindow->surfaceId;
+				const UINT64 windowId = appWindow->rail.windowId;
+				const UINT32 surfaceId = appWindow->rail.surfaceId;
 				xf_rail_return_window(appWindow, FALSE, FALSE);
 				return xf_AppWindowRepaintFromSurface(xfc, windowId, surfaceId, FALSE, FALSE);
 			}
@@ -1097,7 +1097,7 @@ static BOOL xf_event_PropertyNotify(xfContext* xfc, const XPropertyEvent* event,
 					}
 				}
 				else if (appWindow && fullscreen &&
-				         (appWindow->rail_state == WINDOW_SHOW_MAXIMIZED))
+				         (appWindow->rail.shownState == WINDOW_SHOW_MAXIMIZED))
 				{
 					/* Cinnamon/Muffin incorrectly turns the server-driven RAIL
 					 * maximize resize into fullscreen. Normalize this over the
@@ -1149,26 +1149,26 @@ static BOOL xf_event_PropertyNotify(xfContext* xfc, const XPropertyEvent* event,
 			WINPR_ASSERT(appWindow);
 			if (appWindow->maxVert && appWindow->maxHorz && !appWindow->minimized)
 			{
-				if (appWindow->rail_state != WINDOW_SHOW_MAXIMIZED)
+				if (appWindow->rail.shownState != WINDOW_SHOW_MAXIMIZED)
 				{
-					appWindow->rail_state = WINDOW_SHOW_MAXIMIZED;
-					rc = xf_rail_send_client_system_command(xfc, appWindow->windowId, SC_MAXIMIZE);
+					appWindow->rail.shownState = WINDOW_SHOW_MAXIMIZED;
+					rc = xf_rail_send_client_system_command(xfc, appWindow->rail.windowId, SC_MAXIMIZE);
 				}
 			}
 			else if (appWindow->minimized)
 			{
-				if (appWindow->rail_state != WINDOW_SHOW_MINIMIZED)
+				if (appWindow->rail.shownState != WINDOW_SHOW_MINIMIZED)
 				{
-					appWindow->rail_state = WINDOW_SHOW_MINIMIZED;
-					rc = xf_rail_send_client_system_command(xfc, appWindow->windowId, SC_MINIMIZE);
+					appWindow->rail.shownState = WINDOW_SHOW_MINIMIZED;
+					rc = xf_rail_send_client_system_command(xfc, appWindow->rail.windowId, SC_MINIMIZE);
 				}
 			}
 			else
 			{
-				if (appWindow->rail_state != WINDOW_SHOW && appWindow->rail_state != WINDOW_HIDE)
+				if (appWindow->rail.shownState != WINDOW_SHOW && appWindow->rail.shownState != WINDOW_HIDE)
 				{
-					appWindow->rail_state = WINDOW_SHOW;
-					rc = xf_rail_send_client_system_command(xfc, appWindow->windowId, SC_RESTORE);
+					appWindow->rail.shownState = WINDOW_SHOW;
+					rc = xf_rail_send_client_system_command(xfc, appWindow->rail.windowId, SC_RESTORE);
 				}
 			}
 		}
@@ -1541,8 +1541,8 @@ BOOL xf_event_update_screen(freerdp* instance)
 		{
 			redraw = xf_UpdateWindowArea(xfc, appWindow, xfc->exposedArea.x, xfc->exposedArea.y,
 			                             xfc->exposedArea.w, xfc->exposedArea.h);
-			surfaceId = appWindow->surfaceId;
-			windowId = appWindow->windowId;
+			surfaceId = appWindow->rail.surfaceId;
+			windowId = appWindow->rail.windowId;
 		}
 		xf_rail_return_window(appWindow, FALSE, FALSE);
 		if (redraw)

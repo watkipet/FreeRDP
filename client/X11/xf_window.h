@@ -73,6 +73,11 @@ struct xf_window
 	BOOL is_transient;
 };
 
+#ifdef __cplusplus
+extern "C"
+{
+#endif
+
 void xf_ewmhints_init(xfContext* xfc);
 
 BOOL xf_GetWorkArea(xfContext* xfc);
@@ -136,9 +141,6 @@ BOOL xf_AppWindowRepaintFromSurface(xfContext* xfc, UINT64 windowId, UINT32 surf
 
 void xf_AppWindowDestroyImage(xfAppWindow* appWindow);
 void xf_DestroyWindow(xfContext* xfc, xfAppWindow* appWindow);
-void xf_SetWindowMinMaxInfo(xfContext* xfc, xfAppWindow* appWindow, int maxWidth, int maxHeight,
-                            int maxPosX, int maxPosY, int minTrackWidth, int minTrackHeight,
-                            int maxTrackWidth, int maxTrackHeight);
 void xf_StartLocalMoveSize(xfContext* xfc, xfAppWindow* appWindow, int direction, int x, int y);
 void xf_EndLocalMoveSize(xfContext* xfc, xfAppWindow* appWindow);
 
@@ -158,7 +160,8 @@ void xfAppWindowsLockFrom(xfContext* xfc, BOOL haveX11Lock, const char* file, co
 void xfAppWindowsUnlockFrom(xfContext* xfc, BOOL keepX11Lock, const char* file, const char* fkt,
                             size_t line);
 
-const char* window_styles_to_string(UINT32 style, char* buffer, size_t length);
-const char* window_styles_ex_to_string(UINT32 styleEx, char* buffer, size_t length);
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* FREERDP_CLIENT_X11_WINDOW_H */

@@ -26,6 +26,11 @@
 #include <X11/Xutil.h>
 #include "xfreerdp.h"
 
+#ifdef __cplusplus
+extern "C"
+{
+#endif
+
 const char* x11_error_to_string(xfContext* xfc, int error, char* buffer, size_t size);
 
 #define X_GET_ATOM_VAR_NAME(x) #x
@@ -313,3 +318,7 @@ char* getConfigOption(BOOL system, const char* option);
 
 WINPR_ATTR_NODISCARD
 const char* request_code_2_str(int code);
+
+#ifdef __cplusplus
+}
+#endif

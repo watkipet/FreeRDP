@@ -92,10 +92,6 @@
 
 #define PROP_MOTIF_WM_HINTS_ELEMENTS 5
 
-#define ENTRY(x) \
-	case x:      \
-		return #x
-
 typedef struct
 {
 	unsigned long flags;
@@ -106,112 +102,6 @@ typedef struct
 } PropMotifWmHints;
 
 static void xf_XSetTransientForHint(xfContext* xfc, xfAppWindow* window);
-
-static const char* window_style_to_string(UINT32 style)
-{
-	switch (style)
-	{
-		ENTRY(WS_NONE);
-		ENTRY(WS_BORDER);
-		ENTRY(WS_CAPTION);
-		ENTRY(WS_CHILD);
-		ENTRY(WS_CLIPCHILDREN);
-		ENTRY(WS_CLIPSIBLINGS);
-		ENTRY(WS_DISABLED);
-		ENTRY(WS_DLGFRAME);
-		ENTRY(WS_GROUP);
-		ENTRY(WS_HSCROLL);
-		ENTRY(WS_MAXIMIZE);
-		ENTRY(WS_MAXIMIZEBOX);
-		ENTRY(WS_MINIMIZE);
-		ENTRY(WS_OVERLAPPEDWINDOW);
-		ENTRY(WS_POPUP);
-		ENTRY(WS_POPUPWINDOW);
-		ENTRY(WS_SIZEBOX);
-		ENTRY(WS_SYSMENU);
-		ENTRY(WS_VISIBLE);
-		ENTRY(WS_VSCROLL);
-		default:
-			return nullptr;
-	}
-}
-
-const char* window_styles_to_string(UINT32 style, char* buffer, size_t length)
-{
-	(void)_snprintf(buffer, length, "style[0x%08" PRIx32 "] {", style);
-	const char* sep = "";
-	for (size_t x = 0; x < 32; x++)
-	{
-		const UINT32 val = 1u << x;
-		if ((style & val) != 0)
-		{
-			const char* str = window_style_to_string(val);
-			if (str)
-			{
-				winpr_str_append(str, buffer, length, sep);
-				sep = "|";
-			}
-		}
-	}
-	winpr_str_append("}", buffer, length, "");
-
-	return buffer;
-}
-
-static const char* window_style_ex_to_string(UINT32 styleEx)
-{
-	switch (styleEx)
-	{
-		ENTRY(WS_EX_ACCEPTFILES);
-		ENTRY(WS_EX_APPWINDOW);
-		ENTRY(WS_EX_CLIENTEDGE);
-		ENTRY(WS_EX_COMPOSITED);
-		ENTRY(WS_EX_CONTEXTHELP);
-		ENTRY(WS_EX_CONTROLPARENT);
-		ENTRY(WS_EX_DLGMODALFRAME);
-		ENTRY(WS_EX_LAYERED);
-		ENTRY(WS_EX_LAYOUTRTL);
-		ENTRY(WS_EX_LEFTSCROLLBAR);
-		ENTRY(WS_EX_MDICHILD);
-		ENTRY(WS_EX_NOACTIVATE);
-		ENTRY(WS_EX_NOINHERITLAYOUT);
-		ENTRY(WS_EX_NOPARENTNOTIFY);
-		ENTRY(WS_EX_OVERLAPPEDWINDOW);
-		ENTRY(WS_EX_PALETTEWINDOW);
-		ENTRY(WS_EX_RIGHT);
-		ENTRY(WS_EX_RIGHTSCROLLBAR);
-		ENTRY(WS_EX_RTLREADING);
-		ENTRY(WS_EX_STATICEDGE);
-		ENTRY(WS_EX_TOOLWINDOW);
-		ENTRY(WS_EX_TOPMOST);
-		ENTRY(WS_EX_TRANSPARENT);
-		ENTRY(WS_EX_WINDOWEDGE);
-		default:
-			return nullptr;
-	}
-}
-
-const char* window_styles_ex_to_string(UINT32 styleEx, char* buffer, size_t length)
-{
-	(void)_snprintf(buffer, length, "styleEx[0x%08" PRIx32 "] {", styleEx);
-	const char* sep = "";
-	for (size_t x = 0; x < 32; x++)
-	{
-		const UINT32 val = (UINT32)(1UL << x);
-		if ((styleEx & val) != 0)
-		{
-			const char* str = window_style_ex_to_string(val);
-			if (str)
-			{
-				winpr_str_append(str, buffer, length, sep);
-				sep = "|";
-			}
-		}
-	}
-	winpr_str_append("}", buffer, length, "");
-
-	return buffer;
-}
 
 static void xf_FreeWindowTitle(xfContext* xfc, Window window)
 {
@@ -986,16 +876,16 @@ void xf_SetWindowActions(xfContext* xfc, xfAppWindow* appWindow)
 		xfc->NET_WM_ACTION_FULLSCREEN,    xfc->NET_WM_ACTION_CHANGE_DESKTOP
 	};
 
-	if (!(appWindow->dwStyle & WS_SYSMENU))
+	if (!(appWindow->rail.dwStyle & WS_SYSMENU))
 		allowed_actions[0] = 0;
 
-	if (!(appWindow->dwStyle & WS_MINIMIZEBOX))
+	if (!(appWindow->rail.dwStyle & WS_MINIMIZEBOX))
 		allowed_actions[1] = 0;
 
-	if (!xf_rail_window_can_resize(appWindow))
+	if (!rail_window_can_resize(&appWindow->rail))
 		allowed_actions[3] = 0;
 
-	if (!(appWindow->dwStyle & WS_MAXIMIZEBOX))
+	if (!(appWindow->rail.dwStyle & WS_MAXIMIZEBOX))
 	{
 		allowed_actions[4] = 0;
 		allowed_actions[5] = 0;
@@ -1072,7 +962,7 @@ BOOL xf_AppWindowInit(xfContext* xfc, xfAppWindow* appWindow, BOOL hidden)
 		return FALSE;
 
 	xf_SetWindowDecorations(xfc, appWindow->handle, appWindow->decorations);
-	xf_SetWindowStyle(xfc, appWindow, appWindow->dwStyle, appWindow->dwExStyle);
+	xf_SetWindowStyle(xfc, appWindow, appWindow->rail.dwStyle, appWindow->rail.dwExStyle);
 	xf_UpdateWindowSizeHints(xfc, appWindow);
 	xf_SetWindowPID(xfc, appWindow->handle, 0);
 	LogDynAndXClearWindow(xfc->log, xfc->display, appWindow->handle);
@@ -1083,7 +973,7 @@ BOOL xf_AppWindowInit(xfContext* xfc, xfAppWindow* appWindow, BOOL hidden)
 	 * shown while the application waits on it, e.g. a modal dialog. */
 	if (hidden)
 	{
-		xf_SetWindowText(xfc, appWindow, appWindow->title);
+		xf_SetWindowText(xfc, appWindow, appWindow->rail.title);
 		return FALSE;
 	}
 
@@ -1094,7 +984,7 @@ BOOL xf_AppWindowInit(xfContext* xfc, xfAppWindow* appWindow, BOOL hidden)
 	if (xf_MoveWindow(xfc, appWindow, appWindow->x, appWindow->y, appWindow->width,
 	                  appWindow->height))
 		redraw = TRUE;
-	xf_SetWindowText(xfc, appWindow, appWindow->title);
+	xf_SetWindowText(xfc, appWindow, appWindow->rail.title);
 	return redraw;
 }
 
@@ -1121,13 +1011,13 @@ BOOL xf_AppWindowCreate(xfContext* xfc, xfAppWindow* appWindow)
 	appWindow->is_mapped = FALSE;
 	appWindow->is_transient = FALSE;
 	appWindow->override_redirect = FALSE;
-	appWindow->rail_state = 0;
+	appWindow->rail.shownState = 0;
 	appWindow->maxVert = FALSE;
 	appWindow->maxHorz = FALSE;
 	appWindow->minimized = FALSE;
 	appWindow->rail_ignore_configure = FALSE;
 	appWindow->rail_fullscreen_normalizing = FALSE;
-	appWindow->lastWndSizeUpdate = 0;
+	appWindow->rail.lastWndSizeUpdate = 0;
 
 	WINPR_ASSERT(xfc->depth != 0);
 	appWindow->handle = LogDynAndXCreateWindow(
@@ -1162,7 +1052,7 @@ BOOL xf_AppWindowCreate(xfContext* xfc, xfAppWindow* appWindow)
 		else
 		{
 			size_t size = 0;
-			winpr_asprintf(&strclass, &size, "RAIL:%08" PRIX64 "", appWindow->windowId);
+			winpr_asprintf(&strclass, &size, "RAIL:%08" PRIX64 "", appWindow->rail.windowId);
 		}
 		class_hints->res_class = strclass;
 		class_hints->res_name = "RAIL";
@@ -1192,47 +1082,23 @@ BOOL xf_AppWindowCreate(xfContext* xfc, xfAppWindow* appWindow)
 	return TRUE;
 }
 
-void xf_SetWindowMinMaxInfo(xfContext* xfc, xfAppWindow* appWindow, WINPR_ATTR_UNUSED int maxWidth,
-                            WINPR_ATTR_UNUSED int maxHeight, WINPR_ATTR_UNUSED int maxPosX,
-                            WINPR_ATTR_UNUSED int maxPosY, int minTrackWidth, int minTrackHeight,
-                            int maxTrackWidth, int maxTrackHeight)
-{
-	appWindow->minMaxInfo.minTrackWidth = WINPR_ASSERTING_INT_CAST(INT16, minTrackWidth);
-	appWindow->minMaxInfo.minTrackHeight = WINPR_ASSERTING_INT_CAST(INT16, minTrackHeight);
-	appWindow->minMaxInfo.maxTrackWidth = WINPR_ASSERTING_INT_CAST(INT16, maxTrackWidth);
-	appWindow->minMaxInfo.maxTrackHeight = WINPR_ASSERTING_INT_CAST(INT16, maxTrackHeight);
-	appWindow->minMaxInfoKnown = TRUE;
-	xf_UpdateWindowSizeHints(xfc, appWindow);
-}
-
 void xf_UpdateWindowSizeHints(xfContext* xfc, xfAppWindow* appWindow)
 {
 	WINPR_ASSERT(xfc);
 	WINPR_ASSERT(appWindow);
-	if ((!appWindow->windowStyleKnown && !appWindow->minMaxInfoKnown) ||
-	    (appWindow->dwStyle & WS_MINIMIZE) ||
-	    ((appWindow->rail_state == WINDOW_SHOW_MINIMIZED) &&
-	     (appWindow->showState != WINDOW_SHOW) && (appWindow->showState != WINDOW_SHOW_MAXIMIZED)))
+
+	const railSizeLimits limits = rail_window_size_limits(&appWindow->rail);
+	if (limits.kind == RAIL_LIMITS_KEEP)
 		return;
+
 	XSizeHints hints = { .flags = PResizeInc, .width_inc = 1, .height_inc = 1 };
-	if (!xf_rail_window_can_resize(appWindow))
-	{
-		if (!appWindow->windowWidth || !appWindow->windowHeight)
-			return;
-		/* RAIL min/max ranges alone do not grant resize permission. Publish
-		 * the current server size, including later programmatic size changes. */
-		hints.flags |= PMinSize | PMaxSize;
-		hints.min_width = hints.max_width = WINPR_ASSERTING_INT_CAST(int, appWindow->windowWidth);
-		hints.min_height = hints.max_height =
-		    WINPR_ASSERTING_INT_CAST(int, appWindow->windowHeight);
-	}
-	else if (appWindow->minMaxInfoKnown)
+	if (limits.kind == RAIL_LIMITS_RANGE)
 	{
 		hints.flags |= PMinSize | PMaxSize;
-		hints.min_width = appWindow->minMaxInfo.minTrackWidth;
-		hints.min_height = appWindow->minMaxInfo.minTrackHeight;
-		hints.max_width = appWindow->minMaxInfo.maxTrackWidth;
-		hints.max_height = appWindow->minMaxInfo.maxTrackHeight;
+		hints.min_width = limits.minWidth;
+		hints.min_height = limits.minHeight;
+		hints.max_width = limits.maxWidth;
+		hints.max_height = limits.maxHeight;
 	}
 	XSetWMNormalHints(xfc->display, appWindow->handle, &hints);
 }
@@ -1334,7 +1200,7 @@ BOOL xf_ShowWindow(xfContext* xfc, xfAppWindow* appWindow, BYTE state)
 	{
 		case WINDOW_HIDE:
 			/* Nothing to withdraw if the window was never shown, see xf_AppWindowInit(). */
-			if (appWindow->rail_state != WINDOW_HIDE)
+			if (appWindow->rail.shownState != WINDOW_HIDE)
 				LogDynAndXWithdrawWindow(xfc->log, xfc->display, appWindow->handle,
 				                         xfc->screen_number);
 			break;
@@ -1360,11 +1226,11 @@ BOOL xf_ShowWindow(xfContext* xfc, xfAppWindow* appWindow, BYTE state)
 			 * - an update of the new areas may not happen. So, we simply to do a full update of the
 			 * entire window once the rail server notifies us that the window is now maximized.
 			 */
-			if (appWindow->rail_state == WINDOW_SHOW_MAXIMIZED)
+			if (appWindow->rail.shownState == WINDOW_SHOW_MAXIMIZED)
 			{
 				if (xf_UpdateWindowArea(xfc, appWindow, 0, 0,
-				                        WINPR_ASSERTING_INT_CAST(int, appWindow->windowWidth),
-				                        WINPR_ASSERTING_INT_CAST(int, appWindow->windowHeight)))
+				                        WINPR_ASSERTING_INT_CAST(int, appWindow->rail.windowWidth),
+				                        WINPR_ASSERTING_INT_CAST(int, appWindow->rail.windowHeight)))
 					redraw = TRUE;
 			}
 
@@ -1382,7 +1248,7 @@ BOOL xf_ShowWindow(xfContext* xfc, xfAppWindow* appWindow, BYTE state)
 			 * properties still being set - which causes a position adjustment to be sent back to
 			 * the server thus causing the window to not return to its original size
 			 */
-			if (appWindow->rail_state == WINDOW_SHOW_MAXIMIZED)
+			if (appWindow->rail.shownState == WINDOW_SHOW_MAXIMIZED)
 				appWindow->rail_ignore_configure = TRUE;
 
 			if (appWindow->is_transient)
@@ -1390,7 +1256,7 @@ BOOL xf_ShowWindow(xfContext* xfc, xfAppWindow* appWindow, BYTE state)
 
 			LogDynAndXMapWindow(xfc->log, xfc->display, appWindow->handle);
 			/* Move doesn't work until the window is mapped, see xf_AppWindowInit(). */
-			if ((appWindow->rail_state == WINDOW_HIDE) && (appWindow->width > 0) &&
+			if ((appWindow->rail.shownState == WINDOW_HIDE) && (appWindow->width > 0) &&
 			    (appWindow->height > 0))
 				LogDynAndXMoveResizeWindow(xfc->log, xfc->display, appWindow->handle,
 				                           WINPR_ASSERTING_INT_CAST(int, appWindow->x),
@@ -1403,7 +1269,7 @@ BOOL xf_ShowWindow(xfContext* xfc, xfAppWindow* appWindow, BYTE state)
 	}
 
 	/* Save the current rail state of this window */
-	appWindow->rail_state = state;
+	appWindow->rail.shownState = state;
 	LogDynAndXFlush(xfc->log, xfc->display);
 	return redraw;
 }
@@ -1484,7 +1350,7 @@ BOOL xf_UpdateWindowArea(xfContext* xfc, xfAppWindow* appWindow, int x, int y, i
 	if (appWindow == nullptr)
 		return FALSE;
 
-	if (appWindow->surfaceId < UINT16_MAX)
+	if (appWindow->rail.surfaceId < UINT16_MAX)
 	{
 		/* need a full window update */
 		if (appWindow->is_mapped && appWindow->surfaceStale)
@@ -1512,14 +1378,14 @@ BOOL xf_UpdateWindowArea(xfContext* xfc, xfAppWindow* appWindow, int x, int y, i
 	if (gdi && gdi->gfx)
 		return FALSE;
 
-	ax = x + appWindow->windowOffsetX;
-	ay = y + appWindow->windowOffsetY;
+	ax = x + appWindow->rail.windowOffsetX;
+	ay = y + appWindow->rail.windowOffsetY;
 
-	if (ax + width > appWindow->windowOffsetX + appWindow->width)
-		width = (appWindow->windowOffsetX + appWindow->width - 1) - ax;
+	if (ax + width > appWindow->rail.windowOffsetX + appWindow->width)
+		width = (appWindow->rail.windowOffsetX + appWindow->width - 1) - ax;
 
-	if (ay + height > appWindow->windowOffsetY + appWindow->height)
-		height = (appWindow->windowOffsetY + appWindow->height - 1) - ay;
+	if (ay + height > appWindow->rail.windowOffsetY + appWindow->height)
+		height = (appWindow->rail.windowOffsetY + appWindow->height - 1) - ay;
 
 	/* The area may lie outside of the window, e.g. an Expose queued before the window shrank. */
 	if ((width <= 0) || (height <= 0))
@@ -1582,9 +1448,7 @@ void xf_DestroyWindow(xfContext* xfc, xfAppWindow* appWindow)
 	shm_unlink(get_shm_id());
 	appWindow->xfwin = (Window*)-1;
 	appWindow->shmid = -1;
-	free(appWindow->title);
-	free(appWindow->windowRects);
-	free(appWindow->visibilityRects);
+	rail_window_clear(&appWindow->rail);
 	free(appWindow);
 }
 
@@ -1655,9 +1519,9 @@ UINT xf_AppUpdateWindowFromSurface(xfContext* xfc, gdiGfxSurface* surface, BOOL 
 		return CHANNEL_RC_OK;
 	}
 
-	BOOL surfaceChanged = (appWindow->surfaceId != surface->surfaceId);
+	BOOL surfaceChanged = (appWindow->rail.surfaceId != surface->surfaceId);
 	if (surfaceChanged)
-		appWindow->surfaceId = surface->surfaceId;
+		appWindow->rail.surfaceId = surface->surfaceId;
 
 	/* The server keeps sending updates for windows that are not visible on the
 	 * client, e.g. minimized ones or the hidden desktop window ("Program
@@ -1679,7 +1543,6 @@ UINT xf_AppUpdateWindowFromSurface(xfContext* xfc, gdiGfxSurface* surface, BOOL 
 		surfaceChanged = TRUE;
 	}
 
-	const BOOL maximized = (appWindow->dwStyle & WS_MAXIMIZE) != 0;
 	const UINT32 winW = WINPR_ASSERTING_INT_CAST(uint32_t, appWindow->width);
 	const UINT32 winH = WINPR_ASSERTING_INT_CAST(uint32_t, appWindow->height);
 
@@ -1733,45 +1596,22 @@ UINT xf_AppUpdateWindowFromSurface(xfContext* xfc, gdiGfxSurface* surface, BOOL 
 		image = xfSurface->image;
 	}
 
-	/* Skip the off-screen resize-margin frame a maximized surface carries: shift the blit by the
-	 * real left/top margin so content fills from (0,0). */
-	const int insetX =
-	    (maximized && (surface->mappedWidth > winW)) ? (int)appWindow->resizeMarginLeft : 0;
-	const int insetY =
-	    (maximized && (surface->mappedHeight > winH)) ? (int)appWindow->resizeMarginTop : 0;
-
 	for (UINT32 x = 0; x < nrects; x++)
 	{
-		const RECTANGLE_16* rect = &rects[x];
-		int srcX = rect->left;
-		int srcY = rect->top;
-		int dstX = (int)rect->left - insetX;
-		int dstY = (int)rect->top - insetY;
-		int w = (int)rect->right - rect->left;
-		int h = (int)rect->bottom - rect->top;
-
-		if (dstX < 0)
-		{
-			srcX -= dstX;
-			w += dstX;
-			dstX = 0;
-		}
-		if (dstY < 0)
-		{
-			srcY -= dstY;
-			h += dstY;
-			dstY = 0;
-		}
-		if ((w <= 0) || (h <= 0))
+		railBlit blit = WINPR_C_ARRAY_INIT;
+		if (!rail_window_map_surface(&appWindow->rail, surface->mappedWidth, surface->mappedHeight,
+		                             winW, winH, &rects[x], &blit))
 			continue;
 
-		LogDynAndXPutImage(xfc->log, xfc->display, appWindow->pixmap, appWindow->gc, image, srcX,
-		                   srcY, dstX, dstY, WINPR_ASSERTING_INT_CAST(uint32_t, w),
-		                   WINPR_ASSERTING_INT_CAST(uint32_t, h));
+		LogDynAndXPutImage(xfc->log, xfc->display, appWindow->pixmap, appWindow->gc, image,
+		                   blit.srcX, blit.srcY, blit.dstX, blit.dstY,
+		                   WINPR_ASSERTING_INT_CAST(uint32_t, blit.width),
+		                   WINPR_ASSERTING_INT_CAST(uint32_t, blit.height));
 
 		LogDynAndXCopyArea(xfc->log, xfc->display, appWindow->pixmap, appWindow->handle,
-		                   appWindow->gc, dstX, dstY, WINPR_ASSERTING_INT_CAST(uint32_t, w),
-		                   WINPR_ASSERTING_INT_CAST(uint32_t, h), dstX, dstY);
+		                   appWindow->gc, blit.dstX, blit.dstY,
+		                   WINPR_ASSERTING_INT_CAST(uint32_t, blit.width),
+		                   WINPR_ASSERTING_INT_CAST(uint32_t, blit.height), blit.dstX, blit.dstY);
 	}
 
 	rc = CHANNEL_RC_OK;
@@ -1845,7 +1685,7 @@ BOOL xf_AppWindowResize(xfContext* xfc, xfAppWindow* appWindow)
 
 	/* The new pixmap has undefined content, the next paint from the surface has to cover the
 	 * whole window. */
-	if (appWindow->surfaceId < UINT16_MAX)
+	if (appWindow->rail.surfaceId < UINT16_MAX)
 		appWindow->surfaceStale = TRUE;
 
 	return appWindow->pixmap != 0;
@@ -1856,10 +1696,10 @@ void xf_XSetTransientForHint(xfContext* xfc, xfAppWindow* window)
 	WINPR_ASSERT(xfc);
 	WINPR_ASSERT(window);
 
-	if (window->ownerWindowId == 0)
+	if (window->rail.ownerWindowId == 0)
 		return;
 
-	xfAppWindow* parent = xf_rail_get_window(xfc, window->ownerWindowId, TRUE, FALSE);
+	xfAppWindow* parent = xf_rail_get_window(xfc, window->rail.ownerWindowId, TRUE, FALSE);
 	if (!parent)
 		return;
 

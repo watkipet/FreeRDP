@@ -458,7 +458,7 @@ fail:
  * Detaches the RemoteApp window showing a surface that is being deleted.
  *
  * Called from DeleteSurface with gfx->mux held, before the surface is freed. The server may
- * already have mapped another surface to the window, which appWindow->surfaceId only picks up on
+ * already have mapped another surface to the window, which appWindow->rail.surfaceId only picks up on
  * that surface's first update (see xf_AppUpdateWindowFromSurface()), so only detach the window
  * if it still shows the deleted surface.
  */
@@ -477,11 +477,11 @@ static void xf_DetachWindowFromSurface(RdpgfxClientContext* context, const gdiGf
 	WINPR_ASSERT(xfc);
 
 	xfAppWindow* appWindow = xf_rail_get_window(xfc, surface->windowId, FALSE, FALSE);
-	if (appWindow && (appWindow->surfaceId == surface->surfaceId))
+	if (appWindow && (appWindow->rail.surfaceId == surface->surfaceId))
 	{
 		/* With software GDI the window image wraps the surface data */
 		xf_AppWindowDestroyImage(appWindow);
-		appWindow->surfaceId = UINT32_MAX;
+		appWindow->rail.surfaceId = UINT32_MAX;
 		appWindow->surfaceStale = FALSE;
 	}
 	xf_rail_return_window(appWindow, FALSE, FALSE);

@@ -1,0 +1,6 @@
+foreach(test TestClientRailWindow TestClientRailController)
+  add_executable(${test} ${test}.cpp)
+  target_link_libraries(${test} PRIVATE freerdp-client-rail)
+  add_test(NAME ${test} COMMAND ${test})
+  set_property(TARGET ${test} PROPERTY FOLDER "Client/Test")
+endforeach()

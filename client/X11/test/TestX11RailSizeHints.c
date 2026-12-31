@@ -104,27 +104,27 @@ static BOOL show_restore(Display* display)
 	CHECK(xfc.common.context.settings && xf_rail_init(&xfc, &rail));
 	initialized = TRUE;
 	app.xfc = &xfc;
-	app.windowId = 0x40010;
-	app.surfaceId = UINT32_MAX;
+	app.rail.windowId = 0x40010;
+	app.rail.surfaceId = UINT32_MAX;
 	app.handle = XCreateSimpleWindow(display, xfc.drawable, 30, 40, 300, 200, 0, 0, 0);
 	CHECK(app.handle);
 	app.width = 300;
 	app.height = 200;
-	app.windowWidth = 300;
-	app.windowHeight = 200;
-	app.rail_state = app.showState = WINDOW_SHOW;
-	xf_rail_update_window_style(&app, WS_VISIBLE | WS_CAPTION | WS_SYSMENU, 0);
+	app.rail.windowWidth = 300;
+	app.rail.windowHeight = 200;
+	app.rail.shownState = app.rail.showState = WINDOW_SHOW;
+	rail_window_update_style(&app.rail, WS_VISIBLE | WS_CAPTION | WS_SYSMENU, 0);
 	xf_UpdateWindowSizeHints(&xfc, &app);
 	CHECK(fixed_at(display, app.handle, 300, 200));
 	/* The window belongs to this test, the table only refers to it. */
-	CHECK(HashTable_Insert(xfc.railWindows, &app.windowId, &app));
+	CHECK(HashTable_Insert(xfc.railWindows, &app.rail.windowId, &app));
 	HashTable_ValueObject(xfc.railWindows)->fnObjectFree = nullptr;
 
-	WINDOW_ORDER_INFO info = { .windowId = (UINT32)app.windowId,
+	WINDOW_ORDER_INFO info = { .windowId = (UINT32)app.rail.windowId,
 		                       .fieldFlags = WINDOW_ORDER_FIELD_SHOW };
 	WINDOW_STATE_ORDER state = { .showState = WINDOW_SHOW_MINIMIZED };
 	CHECK(windows.WindowUpdate(&xfc.common.context, &info, &state));
-	CHECK(app.rail_state == WINDOW_SHOW_MINIMIZED);
+	CHECK(app.rail.shownState == WINDOW_SHOW_MINIMIZED);
 	CHECK(fixed_at(display, app.handle, 300, 200));
 
 	/* The minimized window keeps the hints of its normal size. */
@@ -132,13 +132,13 @@ static BOOL show_restore(Display* display)
 	state.windowWidth = 330;
 	state.windowHeight = 215;
 	CHECK(windows.WindowUpdate(&xfc.common.context, &info, &state));
-	CHECK((app.windowWidth == 330) && (app.windowHeight == 215));
+	CHECK((app.rail.windowWidth == 330) && (app.rail.windowHeight == 215));
 	CHECK(fixed_at(display, app.handle, 300, 200));
 
 	info.fieldFlags = WINDOW_ORDER_FIELD_SHOW;
 	state.showState = WINDOW_SHOW;
 	CHECK(windows.WindowUpdate(&xfc.common.context, &info, &state));
-	CHECK(app.rail_state == WINDOW_SHOW);
+	CHECK(app.rail.shownState == WINDOW_SHOW);
 	CHECK(fixed_at(display, app.handle, 330, 215));
 	result = TRUE;
 out:
@@ -170,53 +170,60 @@ int main(int argc, char* argv[])
 	app.handle = XCreateSimpleWindow(display, root, 10, 10, 300, 200, 0, 0, 0);
 	plain.handle = XCreateSimpleWindow(display, root, 10, 10, 300, 200, 0, 0, 0);
 	CHECK(app.handle && plain.handle);
-	app.windowWidth = plain.windowWidth = 300;
-	app.windowHeight = plain.windowHeight = 200;
+	app.rail.windowWidth = plain.rail.windowWidth = 300;
+	app.rail.windowHeight = plain.rail.windowHeight = 200;
 
 	/* Without a style or RAIL limits nothing is known: publish no limits. */
-	CHECK(xf_rail_window_can_resize(&app));
+	CHECK(rail_window_can_resize(&app.rail));
 	xf_UpdateWindowSizeHints(&xfc, &app);
 	CHECK(unlimited(display, app.handle));
 
 	/* A fixed-size style arriving after creation pins the current server size. */
-	xf_rail_update_window_style(&app, WS_VISIBLE | WS_CAPTION | WS_SYSMENU, 0);
-	CHECK(!xf_rail_window_can_resize(&app));
+	rail_window_update_style(&app.rail, WS_VISIBLE | WS_CAPTION | WS_SYSMENU, 0);
+	CHECK(!rail_window_can_resize(&app.rail));
 	xf_UpdateWindowSizeHints(&xfc, &app);
 	xf_SetWindowActions(&xfc, &app);
 	CHECK(fixed_at(display, app.handle, 300, 200));
 	CHECK(!resize_allowed(&xfc, app.handle));
 
 	/* RAIL min/max ranges do not make a fixed-size window resizable. */
-	xf_SetWindowMinMaxInfo(&xfc, &app, 0, 0, 0, 0, 100, 80, 1000, 700);
+	{
+		const RAIL_MINMAXINFO_ORDER range = { .minTrackWidth = 100,
+			                                  .minTrackHeight = 80,
+			                                  .maxTrackWidth = 1000,
+			                                  .maxTrackHeight = 700 };
+		rail_window_update_min_max(&app.rail, &range);
+	}
+	xf_UpdateWindowSizeHints(&xfc, &app);
 	CHECK(fixed_at(display, app.handle, 300, 200));
 
 	/* A programmatic server size change moves the pinned size along. */
-	app.windowWidth = 320;
-	app.windowHeight = 210;
+	app.rail.windowWidth = 320;
+	app.rail.windowHeight = 210;
 	xf_UpdateWindowSizeHints(&xfc, &app);
 	CHECK(fixed_at(display, app.handle, 320, 210));
 
 	/* Updates that strip the frame bits, such as activation changes, keep the capability. */
-	xf_rail_update_window_style(&app, 0, 0);
-	CHECK(!xf_rail_window_can_resize(&app));
+	rail_window_update_style(&app.rail, 0, 0);
+	CHECK(!rail_window_can_resize(&app.rail));
 	xf_UpdateWindowSizeHints(&xfc, &app);
 	CHECK(fixed_at(display, app.handle, 320, 210));
 
 	/* A minimized window keeps its hints; restoring publishes the current size. */
-	xf_rail_update_window_style(&app, WS_VISIBLE | WS_CAPTION | WS_SYSMENU | WS_MINIMIZE, 0);
-	app.windowWidth = 160;
-	app.windowHeight = 30;
+	rail_window_update_style(&app.rail, WS_VISIBLE | WS_CAPTION | WS_SYSMENU | WS_MINIMIZE, 0);
+	app.rail.windowWidth = 160;
+	app.rail.windowHeight = 30;
 	xf_UpdateWindowSizeHints(&xfc, &app);
 	CHECK(fixed_at(display, app.handle, 320, 210));
-	xf_rail_update_window_style(&app, WS_VISIBLE | WS_CAPTION | WS_SYSMENU, 0);
-	app.windowWidth = 330;
-	app.windowHeight = 215;
+	rail_window_update_style(&app.rail, WS_VISIBLE | WS_CAPTION | WS_SYSMENU, 0);
+	app.rail.windowWidth = 330;
+	app.rail.windowHeight = 215;
 	xf_UpdateWindowSizeHints(&xfc, &app);
 	CHECK(fixed_at(display, app.handle, 330, 215));
 
 	/* A genuine change to a resizable frame publishes the RAIL limits instead. */
-	xf_rail_update_window_style(&app, WS_VISIBLE | WS_CAPTION | WS_SYSMENU | WS_SIZEBOX, 0);
-	CHECK(xf_rail_window_can_resize(&app));
+	rail_window_update_style(&app.rail, WS_VISIBLE | WS_CAPTION | WS_SYSMENU | WS_SIZEBOX, 0);
+	CHECK(rail_window_can_resize(&app.rail));
 	xf_UpdateWindowSizeHints(&xfc, &app);
 	xf_SetWindowActions(&xfc, &app);
 	{
@@ -233,15 +240,15 @@ int main(int argc, char* argv[])
 	CHECK(resize_allowed(&xfc, app.handle));
 
 	/* Stripped updates keep a resizable window resizable as well. */
-	xf_rail_update_window_style(&app, 0, 0);
-	CHECK(xf_rail_window_can_resize(&app));
+	rail_window_update_style(&app.rail, 0, 0);
+	CHECK(rail_window_can_resize(&app.rail));
 	xf_UpdateWindowSizeHints(&xfc, &app);
 	xf_SetWindowActions(&xfc, &app);
 	CHECK(!fixed_at(display, app.handle, 330, 215));
 	CHECK(resize_allowed(&xfc, app.handle));
 
 	/* A resizable window without RAIL limits stays unlimited. */
-	xf_rail_update_window_style(&plain, WS_VISIBLE | WS_CAPTION | WS_SIZEBOX, 0);
+	rail_window_update_style(&plain.rail, WS_VISIBLE | WS_CAPTION | WS_SIZEBOX, 0);
 	xf_UpdateWindowSizeHints(&xfc, &plain);
 	CHECK(unlimited(display, plain.handle));
 
