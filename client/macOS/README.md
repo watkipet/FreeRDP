@@ -35,6 +35,9 @@ arguments are those of `xfreerdp`:
 FreeRDP.app/Contents/MacOS/FreeRDP /v:server /u:user /app:program:'||notepad'
 ```
 
+The server only sends small icons of a RemoteApp. For a sharp one in the Dock, keep an `.ico` file with
+the same name beside the `.rdp` file, as RemoteApp Tool does.
+
 ## Structure
 
 | Directory | Contents | Language |

@@ -35,6 +35,9 @@ final class SessionController: NSObject, RDPSessionDelegate {
 	private var activeWindow: UInt64?
 	private var isActive = false
 
+	/// Better than those of the server
+	var programIcon: NSImage?
+
 	/// - Parameter ended: the connection is over; without an error on purpose
 	init(ended: @escaping (SessionController, _ error: String?) -> Void) {
 		self.ended = ended
@@ -121,6 +124,8 @@ final class SessionController: NSObject, RDPSessionDelegate {
 		desktop?.remove()
 		windows.values.forEach { $0.remove() }
 		windows = [:]
+		icons = [:]
+		dockIcon = nil
 		if session.isRemoteApp {
 			NSApp.applicationIconImage = nil
 		}
@@ -177,6 +182,7 @@ final class SessionController: NSObject, RDPSessionDelegate {
 
 	func session(_ session: RDPSession, didCloseWindow windowID: UInt64) {
 		windows.removeValue(forKey: windowID)?.remove()
+		icons[windowID] = nil
 	}
 
 	func session(_ session: RDPSession, didDraw frame: RDPFrame, inWindow windowID: UInt64) {
@@ -190,15 +196,28 @@ final class SessionController: NSObject, RDPSessionDelegate {
 			}
 			/* After that, or AppKit would choose a key window itself. */
 			hideProgress()
+			updateDockIcon()
 		}
 	}
 
 	func session(_ session: RDPSession, didSetIcon icon: NSImage, ofWindow windowID: UInt64) {
-		/* The program stands for itself in the Dock. */
-		if windows[windowID]?.isPopup == false {
-			NSApp.applicationIconImage = icon
-		}
+		icons[windowID] = icon
+		updateDockIcon()
 	}
+
+	/// The program stands for itself in the Dock. Others may run beside it that nobody sees, such as those
+	/// Windows starts for every user: their windows are hidden or far off the screens.
+	private func updateDockIcon() {
+		guard let activeWindow, let icon = programIcon ?? icons[activeWindow], icon !== dockIcon, let window = windows[activeWindow],
+		      window.isOnScreen, !window.isPopup, let frame = window.window?.frame,
+		      NSScreen.screens.contains(where: { $0.frame.intersects(frame) })
+		else { return }
+		dockIcon = icon
+		NSApp.applicationIconImage = icon
+	}
+
+	private var icons: [UInt64: NSImage] = [:]
+	private var dockIcon: NSImage?
 
 	func session(_ session: RDPSession, didBegin move: RDPLocalMove) {
 		windows[move.windowID]?.begin(move)
@@ -211,6 +230,7 @@ final class SessionController: NSObject, RDPSessionDelegate {
 	func session(_ session: RDPSession, didActivateWindow windowID: UInt64) {
 		activeWindow = windowID
 		windows[windowID]?.activate()
+		updateDockIcon()
 	}
 
 	func session(_ session: RDPSession, didOrderWindows windowIDs: [NSNumber]) {

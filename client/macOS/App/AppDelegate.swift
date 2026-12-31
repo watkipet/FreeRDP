@@ -48,6 +48,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 				exit(error == nil ? EXIT_SUCCESS : EXIT_FAILURE)
 			}
 		}
+		if let file = arguments.first, file.lowercased().hasSuffix(".rdp") {
+			session.programIcon = ProgramIcon.beside(URL(fileURLWithPath: file))
+		}
 		switch session.configure(request) {
 		case .ready:
 			sessions.append(session)
@@ -69,6 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 			Self.report("These settings are not valid. The console shows which argument is wrong.")
 			return
 		}
+		session.programIcon = settings.file.flatMap(ProgramIcon.beside)
 		store.add(settings)
 		sessions.append(session)
 		formWindow?.close()

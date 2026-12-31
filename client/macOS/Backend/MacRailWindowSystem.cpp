@@ -319,6 +319,8 @@ namespace mac
 	{
 		/* The server sends a small and a large one. macOS scales, so keep the largest. */
 		auto& self = cast(window);
+		WLog_DBG(TAG, "icon of window 0x%08" PRIx64 ": %" PRIu32 "x%" PRIu32, self.windowId, icon.width,
+		         icon.height);
 		if ((icon.width == 0) || (icon.height == 0) || (!isNew && (icon.width < self.iconSize)))
 			return;
 		self.iconSize = icon.width;
