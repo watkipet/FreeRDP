@@ -30,9 +30,10 @@ namespace mac
 {
 	/** Signs in with the Kerberos ticket the user got when signing in to the Mac.
 	 *
-	 *  The server gets no password, but a copy of the ticket (Remote Credential Guard). It can act for
-	 *  the user with it until the ticket expires, also after the connection, so the user has to trust
-	 *  it. The server has to allow this, so be ready to give up and ask for a password.
+	 *  The server gets neither a password nor the key of the ticket (Remote Credential Guard), but the
+	 *  client answers its Kerberos requests. It can act for the user during the connection, and with
+	 *  the tickets it got for other services until these expire, so the user has to trust it. The
+	 *  server has to allow this, so be ready to give up and ask for a password.
 	 *
 	 *  This also replaces the question about the certificate. Only the right server can read the ticket,
 	 *  and it confirms the key of its certificate with it before it gets anything else. That holds only

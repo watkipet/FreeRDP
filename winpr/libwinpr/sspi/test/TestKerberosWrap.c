@@ -20,6 +20,7 @@
 
 #include <winpr/crt.h>
 #include <winpr/sspi.h>
+#include <winpr/credssp.h>
 
 /* Include the source file directly because the SSPI entry points are static.
  * Rename the exported tables so they do not collide with the copies in libwinpr. */
@@ -317,6 +318,83 @@ static BOOL check_enctype(krb5_context ctx, krb5_enctype enctype)
 	return TRUE;
 }
 
+krb5_error_code encode_krb5_ticket(const krb5_ticket* rep, krb5_data** code_out);
+
+static BOOL message_contains(const krb5_data* message, const krb5_keyblock* key)
+{
+	for (size_t i = 0; i + key->length <= message->length; i++)
+	{
+		if (memcmp(&message->data[i], key->contents, key->length) == 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* The forwarded ticket of Remote Credential Guard must not carry the key of the ticket. */
+static void check_sealed_tgt(krb5_context ctx)
+{
+	char cipher[] = "only the KDC can read this";
+	krb5_auth_context auth = nullptr;
+	krb5_creds creds = WINPR_C_ARRAY_INIT;
+	krb5_ticket ticket = WINPR_C_ARRAY_INIT;
+	krb5_data* encodedTicket = nullptr;
+	krb5_data* message = nullptr;
+	krb5_creds** received = nullptr;
+	SecBuffer opened = WINPR_C_ARRAY_INIT;
+
+	BOOL ready = !krb5_auth_con_init(ctx, &auth) &&
+	             !krb5_parse_name(ctx, "user@EXAMPLE.COM", &creds.client) &&
+	             !krb5_parse_name(ctx, "krbtgt/EXAMPLE.COM@EXAMPLE.COM", &creds.server) &&
+	             !krb5_c_make_random_key(ctx, ENCTYPE_AES256_CTS_HMAC_SHA1_96, &creds.keyblock);
+	ticket.server = creds.server;
+	ticket.enc_part.enctype = ENCTYPE_AES256_CTS_HMAC_SHA1_96;
+	ticket.enc_part.ciphertext.data = cipher;
+	ticket.enc_part.ciphertext.length = sizeof(cipher);
+	ready = ready && !encode_krb5_ticket(&ticket, &encodedTicket);
+	if (ready)
+		creds.ticket = *encodedTicket;
+	creds.times.endtime = 2000000;
+	ready = ready && !krb5_mk_1cred(ctx, auth, &creds, &message, nullptr);
+	check(ready, "forwarded ticket: create");
+	if (ready)
+	{
+		check(message_contains(message, &creds.keyblock), "forwarded ticket: has the key at first");
+		const BOOL isSealed = !krb5glue_seal_forwarded_tgt(ctx, auth, message);
+		check(isSealed, "forwarded ticket: seal");
+		check(isSealed && !message_contains(message, &creds.keyblock),
+		      "forwarded ticket: the key is gone");
+
+		const BOOL isReadable =
+		    isSealed && !krb5_rd_cred(ctx, auth, message, &received, nullptr) && received[0];
+		check(isReadable, "forwarded ticket: read");
+		if (isReadable)
+		{
+			const krb5_creds* got = received[0];
+			check(krb5_principal_compare(ctx, got->server, creds.server) &&
+			          krb5_principal_compare(ctx, got->client, creds.client) &&
+			          (got->times.endtime == creds.times.endtime) &&
+			          (got->ticket.length == creds.ticket.length) &&
+			          (memcmp(got->ticket.data, creds.ticket.data, creds.ticket.length) == 0),
+			      "forwarded ticket: the rest is the same");
+			check(winpr_krb_rguard_key_unseal((UINT32)got->keyblock.enctype,
+			                                  got->keyblock.contents, got->keyblock.length,
+			                                  &opened) &&
+			          (opened.cbBuffer == creds.keyblock.length) &&
+			          (memcmp(opened.pvBuffer, creds.keyblock.contents, opened.cbBuffer) == 0),
+			      "forwarded ticket: the client can open the key");
+			krb5_free_tgt_creds(ctx, received);
+		}
+	}
+
+	sspi_SecBufferFree(&opened);
+	krb5_free_data(ctx, message);
+	krb5_free_data(ctx, encodedTicket);
+	creds.ticket.data = nullptr;
+	creds.ticket.length = 0;
+	krb5_free_cred_contents(ctx, &creds);
+	krb5_auth_con_free(ctx, auth);
+}
+
 int TestKerberosWrap(int argc, char* argv[])
 {
 	const krb5_enctype enctypes[] = {
@@ -338,6 +416,7 @@ int TestKerberosWrap(int argc, char* argv[])
 		if (!check_enctype(ctx, enctypes[e]))
 			failures++;
 	}
+	check_sealed_tgt(ctx);
 	krb5_free_context(ctx);
 
 	printf("TestKerberosWrap: %" PRIuz " checks, %" PRIuz " failures\n", checks, failures);

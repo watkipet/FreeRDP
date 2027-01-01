@@ -24,7 +24,14 @@
 #include <winpr/endian.h>
 #include <winpr/wlog.h>
 #include <winpr/assert.h>
+#include <errno.h>
+
+#include <winpr/crt.h>
+
 #include "krb5glue.h"
+
+#include "../../log.h"
+#define TAG WINPR_TAG("sspi.Kerberos")
 
 void krb5glue_keys_free(krb5_context ctx, struct krb5glue_keyset* keyset)
 {
@@ -36,6 +43,21 @@ void krb5glue_keys_free(krb5_context ctx, struct krb5glue_keyset* keyset)
 		krb5_crypto_destroy(ctx, keyset->initiator_key);
 	if (keyset->acceptor_key)
 		krb5_crypto_destroy(ctx, keyset->acceptor_key);
+}
+
+krb5_error_code krb5glue_seal_forwarded_tgt(krb5_context ctx,
+                                            WINPR_ATTR_UNUSED krb5_auth_context auth_ctx,
+                                            krb5_data* message)
+{
+	WINPR_ASSERT(message);
+
+	/* Heimdal 7 can't write a KRB_CRED message again, and the channel that services the calls of the
+	 * server needs MIT Kerberos. Better no Remote Credential Guard than one that gives away the key.
+	 */
+	WLog_ERR(TAG, "Remote Credential Guard needs MIT Kerberos");
+	SecureZeroMemory(message->data, message->length);
+	krb5glue_free_data_contents(ctx, message);
+	return KRB5KRB_ERR_GENERIC;
 }
 
 krb5_error_code krb5glue_update_keyset(krb5_context ctx, krb5_auth_context auth_ctx, BOOL acceptor,

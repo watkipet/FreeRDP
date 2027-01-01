@@ -222,6 +222,36 @@ extern "C"
 	                                                const BYTE* blob, size_t blobLen,
 	                                                SecBuffer* output);
 
+	/* [MS-RDPEAR] Remote Credential Guard Kerberos keys.
+	 *
+	 * The client sends the server a ticket-granting ticket, but seals its session key. The server
+	 * treats the key as an opaque blob (2.2.1.2.8 KERB_RPC_ENCRYPTION_KEY) and returns it in every
+	 * redirected call, so only the client can use the ticket. The sealing secret is random and
+	 * never leaves the process: the process that seals a key also has to service the calls. */
+#define WINPR_KRB_RGUARD_MAX_KEY_LEN 64u
+
+	/** @brief Seal the session key of a ticket-granting ticket for the server.
+	 *  @param enctype the Kerberos encryption type of the key
+	 *  @param key the key
+	 *  @param keyLen the key length, at most WINPR_KRB_RGUARD_MAX_KEY_LEN
+	 *  @param output receives the sealed key; the caller frees it with sspi_SecBufferFree
+	 *  @return \b TRUE on success
+	 *  @since version 3.35.0 */
+	WINPR_ATTR_NODISCARD
+	WINPR_API BOOL winpr_krb_rguard_key_seal(UINT32 enctype, const BYTE* key, size_t keyLen,
+	                                         SecBuffer* output);
+
+	/** @brief Open a key sealed by winpr_krb_rguard_key_seal in this process.
+	 *  @param enctype the encryption type the key is used with, which has to be the sealed one
+	 *  @param blob the sealed key
+	 *  @param blobLen the sealed key length
+	 *  @param output receives the key; the caller clears it and frees it with sspi_SecBufferFree
+	 *  @return \b TRUE on success
+	 *  @since version 3.35.0 */
+	WINPR_ATTR_NODISCARD
+	WINPR_API BOOL winpr_krb_rguard_key_unseal(UINT32 enctype, const BYTE* blob, size_t blobLen,
+	                                           SecBuffer* output);
+
 /* [MS-RDPEAR] MSV1_0_REMOTE_SUPPLEMENTAL_CREDENTIAL "strong" (encrypted) form marker. */
 #define WINPR_MSV1_0_REMOTE_SUPPLEMENTAL_VERSION 0xffff0002u
 

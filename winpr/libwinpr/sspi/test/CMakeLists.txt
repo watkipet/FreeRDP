@@ -14,6 +14,7 @@ set(${MODULE_PREFIX}_TESTS
     TestSspiTSSSP.c
     TestCredSSPTSRequest.c
     TestNtlmRguardSecrets.c
+    TestKrbRguardKey.c
     TestSspiCredSSP.c
     #TestSchannel.c
     TestSspiNTLM.c

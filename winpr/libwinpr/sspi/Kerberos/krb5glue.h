@@ -110,6 +110,12 @@ krb5_error_code krb5glue_get_init_creds(krb5_context ctx, krb5_principal princ, 
                                         krb5_prompter_fct prompter, char* password,
                                         SEC_WINPR_KERBEROS_SETTINGS_V2* krb_settings);
 
+/** Seals the session key of the ticket in a KRB_CRED message, see winpr_krb_rguard_key_seal. The
+ *  server can only use the ticket through the client then ([MS-CSSP] 2.2.1.2.3.1). The message is
+ *  empty after an error. */
+krb5_error_code krb5glue_seal_forwarded_tgt(krb5_context ctx, krb5_auth_context auth_ctx,
+                                            krb5_data* message);
+
 void krb_log_context_encryption(krb5_context ctx, krb5_principal princ);
 
 #define krb_log_exec(fkt, ctx, ...) \

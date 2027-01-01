@@ -47,7 +47,9 @@ On a Mac that is signed in to a domain, the client uses the Kerberos ticket of t
 neither a password nor the certificate: only the right server can read the ticket, and it confirms its
 certificate with it. The client asks as usual if this is not possible.
 
-The server gets a copy of the ticket and can act for the user on the network until the ticket expires.
+The key of the ticket stays on the Mac, as with Remote Credential Guard on Windows. The server sends
+its Kerberos requests back to the client, so it can sign in to other computers as the user while the
+connection lasts. It keeps the tickets it got for them until these expire, which takes some hours.
 Therefore the client asks once for every server, and keeps the answer in its preferences
 (`defaults delete com.freerdp.macos TicketServers` forgets all of them).
 

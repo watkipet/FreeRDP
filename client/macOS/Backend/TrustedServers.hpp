@@ -21,7 +21,7 @@
 
 namespace mac
 {
-	/** The servers to which the user agreed to give the Kerberos ticket, in the preferences of the
+	/** The servers the user agreed to sign in to with the Kerberos ticket, in the preferences of the
 	 *  application */
 	class TrustedServers
 	{

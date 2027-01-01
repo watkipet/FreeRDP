@@ -30,6 +30,9 @@
 #include <winpr/print.h>
 #include <winpr/assert.h>
 #include <errno.h>
+
+#include <winpr/credssp.h>
+
 #include "krb5glue.h"
 #include <profile.h>
 
@@ -55,6 +58,52 @@ void krb5glue_keys_free(krb5_context ctx, struct krb5glue_keyset* keyset)
 	krb5_k_free_key(ctx, keyset->session_key);
 	krb5_k_free_key(ctx, keyset->initiator_key);
 	krb5_k_free_key(ctx, keyset->acceptor_key);
+}
+
+static krb5_error_code seal_keyblock(krb5_context ctx, krb5_keyblock* keyblock)
+{
+	SecBuffer sealed = WINPR_C_ARRAY_INIT;
+	if (!winpr_krb_rguard_key_seal((UINT32)keyblock->enctype, keyblock->contents, keyblock->length,
+	                               &sealed))
+		return ENOMEM;
+
+	krb5_keyblock source = WINPR_C_ARRAY_INIT;
+	source.enctype = keyblock->enctype;
+	source.length = sealed.cbBuffer;
+	source.contents = sealed.pvBuffer;
+
+	krb5_free_keyblock_contents(ctx, keyblock);
+	const krb5_error_code rv = krb5_copy_keyblock_contents(ctx, &source, keyblock);
+	sspi_SecBufferFree(&sealed);
+	return rv;
+}
+
+krb5_error_code krb5glue_seal_forwarded_tgt(krb5_context ctx, krb5_auth_context auth_ctx,
+                                            krb5_data* message)
+{
+	krb5_creds** creds = nullptr;
+	krb5_data* sealed = nullptr;
+
+	WINPR_ASSERT(message);
+
+	krb5_error_code rv = krb5_rd_cred(ctx, auth_ctx, message, &creds, nullptr);
+	if (!rv && (!creds[0] || creds[1]))
+		rv = KRB5_PARSE_MALFORMED;
+	if (!rv)
+		rv = seal_keyblock(ctx, &creds[0]->keyblock);
+	if (!rv)
+		rv = krb5_mk_1cred(ctx, auth_ctx, creds[0], &sealed, nullptr);
+
+	/* not only on success: nobody may send the message with the plain key */
+	SecureZeroMemory(message->data, message->length);
+	krb5_free_data_contents(ctx, message);
+	if (!rv)
+	{
+		*message = *sealed;
+		free(sealed);
+	}
+	krb5_free_tgt_creds(ctx, creds);
+	return rv;
 }
 
 krb5_error_code krb5glue_update_keyset(krb5_context ctx, krb5_auth_context auth_ctx, BOOL acceptor,

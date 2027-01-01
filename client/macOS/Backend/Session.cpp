@@ -559,9 +559,9 @@ namespace mac
 			return true;
 		const std::string title = "Sign in to " + host + " without a password?";
 		const std::string question =
-		    "This signs you in as " + ticket.user + "@" + ticket.realm + ".\n\nThe computer gets a copy of your Kerberos ticket and can act for "
-		    "you on the network until the ticket expires. Only agree if you trust it. You will not be "
-		    "asked again for this computer.";
+		    "This signs you in as " + ticket.user + "@" + ticket.realm + ".\n\nWhile you are connected, the computer can sign in to others on "
+		    "the network as you. Your password and the key of your Kerberos ticket stay on this Mac. "
+		    "Only agree if you trust the computer. You will not be asked again for it.";
 		const auto answer = _questions.ask<bool>(
 		    [&](const auto& reply) { _observer.askMessage(title, question, true, reply); });
 		if (!answer.value_or(false))

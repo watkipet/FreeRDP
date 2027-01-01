@@ -2195,6 +2195,9 @@ again:
 			goto out;
 		}
 
+		if (krb_log_exec(krb5glue_seal_forwarded_tgt, credentials->ctx, authContext, &derOut))
+			goto out;
+
 		ticketLogon->MessageType = KerbTicketLogon;
 		ticketLogon->Flags = KERB_LOGON_FLAG_REDIRECTED;
 

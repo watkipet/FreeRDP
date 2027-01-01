@@ -21,6 +21,7 @@
 
 #include <freerdp/config.h>
 
+#include <ctype.h>
 #include <krb5.h>
 #include <errno.h>
 
@@ -47,6 +48,12 @@
 
 #define TAG CHANNELS_TAG("rdpear.kerb")
 
+/* an NTSTATUS, like all results of the calls: the server takes Win32 error codes for success */
+#define RDPEAR_STATUS_FAILED ((UINT32)STATUS_INVALID_PARAMETER)
+
+#define KRB_ERR_GENERIC 60 /* RFC 4120 7.5.9 */
+#define KERB_KEY_LIST_REP 162 /* [MS-KILE] 2.2.12, the long-term keys of the user */
+
 #ifndef MAX_KEYTAB_NAME_LEN
 #define MAX_KEYTAB_NAME_LEN 1100 /* Defined in MIT krb5.h */
 #endif
@@ -55,6 +62,13 @@ WINPR_ATTR_NODISCARD
 krb5_error_code encode_krb5_authenticator(const krb5_authenticator* rep, krb5_data** code_out);
 WINPR_ATTR_NODISCARD
 krb5_error_code encode_krb5_ap_rep(const krb5_ap_rep* rep, krb5_data** code_out);
+WINPR_ATTR_NODISCARD
+krb5_error_code decode_krb5_enc_kdc_rep_part(const krb5_data* code,
+                                             krb5_enc_kdc_rep_part** rep_out);
+WINPR_ATTR_NODISCARD
+krb5_error_code encode_krb5_enc_kdc_rep_part(const krb5_enc_kdc_rep_part* rep,
+                                             krb5_data** code_out);
+void KRB5_CALLCONV krb5_free_enc_kdc_rep_part(krb5_context ctx, krb5_enc_kdc_rep_part* rep);
 
 /* What the handlers need from their caller: the handlers are the ones of the in-tree rdpear
  * client, kept as they are there so the two stay easy to compare; only this context differs. */
@@ -68,6 +82,29 @@ typedef struct
 static const BYTE payloadHeader[16] = { 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 	                                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
 
+/** @brief the error code of the Kerberos protocol for one of the library */
+WINPR_ATTR_NODISCARD
+static LONG rdpear_protocol_error(krb5_error_code rv)
+{
+	if (rv == 0)
+		return 0;
+	const long long code = (long long)rv - ERROR_TABLE_BASE_krb5;
+	return ((code > 0) && (code < 128)) ? (LONG)code : KRB_ERR_GENERIC;
+}
+
+/** @brief whether the client sealed this key
+ *
+ * The keys of ticket-granting tickets are sealed, see winpr_krb_rguard_key_seal. The server has the
+ * others in the clear: it needs the keys of service tickets for its own connections, and creates
+ * subkeys itself. A sealed key is longer than any plain one.
+ */
+WINPR_ATTR_NODISCARD
+static BOOL rdpear_key_is_sealed(const KERB_RPC_ENCRYPTION_KEY* key)
+{
+	WINPR_ASSERT(key);
+	return key->reserved3.length > WINPR_NTLM_RGUARD_SEAL_OVERHEAD;
+}
+
 WINPR_ATTR_NODISCARD
 static krb5_error_code RPC_ENCRYPTION_KEY_to_keyblock(krb5_context ctx,
                                                       const KERB_RPC_ENCRYPTION_KEY* key,
@@ -80,13 +117,28 @@ static krb5_error_code RPC_ENCRYPTION_KEY_to_keyblock(krb5_context ctx,
 	if (!key->reserved3.length)
 		return KRB5KDC_ERR_NULL_KEY;
 
-	krb5_error_code rv =
-	    krb5_init_keyblock(ctx, (krb5_enctype)key->reserved2, key->reserved3.length, pkeyblock);
-	if (rv)
-		return rv;
+	SecBuffer opened = WINPR_C_ARRAY_INIT;
+	const BYTE* value = key->reserved3.value;
+	size_t length = key->reserved3.length;
+	if (rdpear_key_is_sealed(key))
+	{
+		if (!winpr_krb_rguard_key_unseal(key->reserved2, value, length, &opened))
+		{
+			WLog_ERR(TAG, "the server returned a ticket key that this client did not seal");
+			return KRB5KRB_AP_ERR_BAD_INTEGRITY;
+		}
+		value = opened.pvBuffer;
+		length = opened.cbBuffer;
+	}
 
-	krb5_keyblock* keyblock = *pkeyblock;
-	memcpy(keyblock->contents, key->reserved3.value, key->reserved3.length);
+	const krb5_error_code rv =
+	    krb5_init_keyblock(ctx, (krb5_enctype)key->reserved2, length, pkeyblock);
+	if (!rv)
+		memcpy((*pkeyblock)->contents, value, length);
+
+	if (opened.pvBuffer)
+		SecureZeroMemory(opened.pvBuffer, opened.cbBuffer);
+	sspi_SecBufferFree(&opened);
 	return rv;
 }
 
@@ -230,6 +282,7 @@ static krb5_error_code kerb_do_decrypt(krb5_context ctx, const KERB_RPC_ENCRYPTI
 	rv = krb5_c_decrypt(ctx, keyblock, kusage, nullptr, &enc, &data);
 	if (!rv && !rdpear_set_asn1_buffer(plain, data.data, data.length))
 		rv = ENOMEM;
+	SecureZeroMemory(data.data, cipher->length);
 	free(data.data);
 out:
 	krb5_free_keyblock(ctx, keyblock);
@@ -251,7 +304,7 @@ static UINT32 rdpear_kerb_ComputeTgsChecksum(const RDPEAR_SERVICE* rdpear,
 	krb5_checksum checksum = WINPR_C_ARRAY_INIT;
 	wStream* asn1Payload = nullptr;
 
-	UINT32 status = ERROR_INVALID_DATA;
+	UINT32 status = RDPEAR_STATUS_FAILED;
 	WLog_DBG(TAG, "-> ComputeTgsChecksum");
 
 	krb5_error_code rv =
@@ -275,6 +328,21 @@ out:
 	return status;
 }
 
+/** @brief the key usages of authorization data, and those [MS-RDPEAR] 2.2.2.1.8 lists */
+WINPR_ATTR_NODISCARD
+static BOOL rdpear_is_auth_data_usage(UINT32 usage)
+{
+	switch (usage)
+	{
+		case KRB5_KEYUSAGE_TGS_REQ_AD_SESSKEY:
+		case KRB5_KEYUSAGE_AS_REP_ENCPART:
+		case KRB5_KEYUSAGE_TGS_REP_ENCPART_SESSKEY:
+			return TRUE;
+		default:
+			return FALSE;
+	}
+}
+
 WINPR_ATTR_NODISCARD
 static UINT32 rdpear_kerb_BuildEncryptedAuthData(const RDPEAR_SERVICE* rdpear,
                                                  const BuildEncryptedAuthDataReq* req,
@@ -284,8 +352,17 @@ static UINT32 rdpear_kerb_BuildEncryptedAuthData(const RDPEAR_SERVICE* rdpear,
 	wStream* asn1Payload = nullptr;
 	krb5_error_code rv = 0;
 
-	UINT32 status = ERROR_INVALID_DATA;
-	WLog_DBG(TAG, "-> BuildEncryptedAuthData");
+	UINT32 status = RDPEAR_STATUS_FAILED;
+	WLog_DBG(TAG, "-> BuildEncryptedAuthData: KeyUsage=0x%x", req->KeyUsage);
+
+	/* With the usage of an authenticator, the server could build a ticket request with a subkey of
+	 * its own. The reply would then give it a ticket with a key that it can read. */
+	if (rdpear_key_is_sealed(req->Key) && !rdpear_is_auth_data_usage(req->KeyUsage))
+	{
+		WLog_ERR(TAG, "refusing key usage %" PRIu32 " with the key of a ticket-granting ticket",
+		         req->KeyUsage);
+		goto out;
+	}
 
 	rv = kerb_do_encrypt(rdpear->krbContext, req->Key, (krb5_keyusage)req->KeyUsage,
 	                     req->PlainAuthData, &encrypted);
@@ -411,8 +488,9 @@ static UINT32 rdpear_kerb_CreateApReqAuthenticator(const RDPEAR_SERVICE* rdpear,
 	krb5_keyblock* subkey = nullptr;
 	krb5_principal_data client = WINPR_C_ARRAY_INIT;
 
-	UINT32 status = ERROR_INVALID_DATA;
-	WLog_DBG(TAG, "-> CreateApReqAuthenticator");
+	UINT32 status = RDPEAR_STATUS_FAILED;
+	WLog_DBG(TAG, "-> CreateApReqAuthenticator: KeyUsage=0x%x sealed=%d subkey=%d", req->KeyUsage,
+	         rdpear_key_is_sealed(req->EncryptionKey), req->SubKey != nullptr);
 
 	krb5_authdata authdata = WINPR_C_ARRAY_INIT;
 	krb5_authdata* authDataPtr[2] = { &authdata, nullptr };
@@ -441,6 +519,8 @@ static UINT32 rdpear_kerb_CreateApReqAuthenticator(const RDPEAR_SERVICE* rdpear,
 		}
 	}
 
+	/* Never put the subkey of the server in an authenticator for a ticket-granting ticket: the KDC
+	 * would encrypt its reply, and the key of a new ticket, with it. */
 	krb5_authenticator authent = { .checksum = nullptr,
 		                           .subkey = nullptr,
 		                           .seq_number = req->SequenceNumber,
@@ -546,7 +626,7 @@ out:
 	resp->Authenticator.Pdu = (req->GssChecksum && (req->GssChecksum->Pdu == 8)) ? 6 : 7;
 	WLog_VRB(TAG, "host checksum PDU %" PRIu32 " -> authenticator PDU %" PRIu32,
 	         req->GssChecksum ? req->GssChecksum->Pdu : 0, resp->Authenticator.Pdu);
-	resp->KerbProtocolError = rv;
+	resp->KerbProtocolError = rdpear_protocol_error(rv);
 	krb5_free_principal_contents(rdpear->krbContext, &client);
 	krb5_free_data(rdpear->krbContext, der);
 	krb5_free_data_contents(rdpear->krbContext, &authenticator);
@@ -579,6 +659,132 @@ static BOOL rdpear_findEncryptedData(const KERB_ASN1_DATA* src, int* penctype, k
 	return TRUE;
 }
 
+/** @brief whether the letters and digits of the text contain the word, in any case */
+WINPR_ATTR_NODISCARD
+static BOOL contains_word(const krb5_data* text, const char* word)
+{
+	for (size_t start = 0; start < text->length; start++)
+	{
+		size_t matched = 0;
+		for (size_t i = start; (i < text->length) && word[matched]; i++)
+		{
+			const int c = (unsigned char)text->data[i];
+			if (!isalnum(c))
+				continue;
+			if (tolower(c) != word[matched])
+				break;
+			matched++;
+		}
+		if (!word[matched])
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/** @brief whether a ticket for this name is certainly of no use to get other tickets
+ *
+ * The server chooses the name in its request and the KDC repeats it, so the krbtgt account could
+ * hide behind another spelling. Windows ignores case, accents and the width of characters when it
+ * compares names. So this only trusts plain ASCII, and looks for the other names of the account:
+ * its SID, and kadmin/changepw. NAME$ can be the account of a trust with another domain.
+ */
+WINPR_ATTR_NODISCARD
+static BOOL is_ordinary_service(krb5_const_principal service)
+{
+	if (service->length < 1)
+		return FALSE;
+
+	for (krb5_int32 i = 0; i < service->length; i++)
+	{
+		const krb5_data* part = &service->data[i];
+		for (size_t x = 0; x < part->length; x++)
+		{
+			if ((part->data[x] <= ' ') || (part->data[x] > '~'))
+				return FALSE;
+		}
+		if (contains_word(part, "krbtgt"))
+			return FALSE;
+	}
+
+	const krb5_data* name = &service->data[0];
+	if ((name->length == 0) || contains_word(name, "kadmin"))
+		return FALSE;
+	if ((name->length >= 4) && (_strnicmp(name->data, "S-1-", 4) == 0))
+		return FALSE;
+	return (service->length > 1) || (name->data[name->length - 1] != '$');
+}
+
+/** @brief seals the key in the reply to a ticket request, if it is a ticket-granting ticket
+ *
+ * The server gets these to sign in to services in other domains. It needs the keys of other tickets
+ * in the clear.
+ */
+WINPR_ATTR_NODISCARD
+static krb5_error_code rdpear_seal_kdc_reply(krb5_context ctx, KERB_ASN1_DATA* body)
+{
+	const krb5_data plain = { .length = body->Asn1BufferHints.count,
+		                      .data = (char*)body->Asn1Buffer };
+	krb5_enc_kdc_rep_part* reply = nullptr;
+	krb5_data* encoded = nullptr;
+	SecBuffer sealed = WINPR_C_ARRAY_INIT;
+
+	krb5_error_code rv = decode_krb5_enc_kdc_rep_part(&plain, &reply);
+	if (rv)
+		return rv;
+
+	if (!reply->session || !reply->server)
+	{
+		rv = KRB5_PARSE_MALFORMED;
+		goto out;
+	}
+
+	for (krb5_pa_data** cur = reply->enc_padata; cur && *cur; cur++)
+	{
+		if ((*cur)->pa_type == KERB_KEY_LIST_REP)
+		{
+			WLog_ERR(TAG, "refusing to return the long-term keys of the user");
+			rv = KRB5KRB_ERR_GENERIC;
+			goto out;
+		}
+	}
+
+	if (is_ordinary_service(reply->server))
+		goto out;
+
+	WLog_DBG(TAG, "sealing the key of a new ticket-granting ticket");
+	if (!winpr_krb_rguard_key_seal((UINT32)reply->session->enctype, reply->session->contents,
+	                               reply->session->length, &sealed))
+	{
+		rv = ENOMEM;
+		goto out;
+	}
+
+	{
+		krb5_keyblock key = { .enctype = reply->session->enctype,
+			                  .length = sealed.cbBuffer,
+			                  .contents = sealed.pvBuffer };
+		krb5_keyblock* original = reply->session;
+		reply->session = &key;
+		rv = encode_krb5_enc_kdc_rep_part(reply, &encoded);
+		reply->session = original;
+	}
+	if (rv)
+		goto out;
+
+	SecureZeroMemory(body->Asn1Buffer, body->Asn1BufferHints.count);
+	winpr_ndr_pointer_release(body->Asn1Buffer);
+	body->Asn1Buffer = nullptr;
+	body->Asn1BufferHints.count = 0;
+	if (!rdpear_set_asn1_buffer(body, encoded->data, encoded->length))
+		rv = ENOMEM;
+
+out:
+	krb5_free_data(ctx, encoded);
+	krb5_free_enc_kdc_rep_part(ctx, reply);
+	sspi_SecBufferFree(&sealed);
+	return rv;
+}
+
 WINPR_ATTR_NODISCARD
 static UINT32 rdpear_kerb_UnpackKdcReplyBody(const RDPEAR_SERVICE* rdpear,
                                              const UnpackKdcReplyBodyReq* req,
@@ -587,7 +793,7 @@ static UINT32 rdpear_kerb_UnpackKdcReplyBody(const RDPEAR_SERVICE* rdpear,
 	if (req->StrengthenKey)
 	{
 		WLog_ERR(TAG, "StrengthenKey not supported yet");
-		return ERROR_INVALID_DATA;
+		return RDPEAR_STATUS_FAILED;
 	}
 
 	WLog_DBG(TAG, "-> UnpackKdcReplyBody: KeyUsage=0x%x PDU=0x%x", req->KeyUsage, req->Pdu);
@@ -598,10 +804,32 @@ static UINT32 rdpear_kerb_UnpackKdcReplyBody(const RDPEAR_SERVICE* rdpear,
 	krb5_data asn1Data = WINPR_C_ARRAY_INIT;
 	int encType = 0;
 	if (!rdpear_findEncryptedData(req->EncryptedData, &encType, &asn1Data) || !asn1Data.length)
-		return ERROR_INVALID_DATA;
+		return RDPEAR_STATUS_FAILED;
 
-	resp->KerbProtocolError = kerb_do_decrypt(
+	if (rdpear_key_is_sealed(req->Key) && (req->KeyUsage != KRB5_KEYUSAGE_AS_REP_ENCPART) &&
+	    (req->KeyUsage != KRB5_KEYUSAGE_TGS_REP_ENCPART_SESSKEY))
+	{
+		WLog_ERR(TAG, "refusing key usage %" PRIu32 " with the key of a ticket-granting ticket",
+		         req->KeyUsage);
+		return RDPEAR_STATUS_FAILED;
+	}
+
+	krb5_error_code rv = kerb_do_decrypt(
 	    rdpear->krbContext, req->Key, (krb5_keyusage)req->KeyUsage, &asn1Data, &resp->ReplyBody);
+	if (!rv)
+	{
+		rv = rdpear_seal_kdc_reply(rdpear->krbContext, &resp->ReplyBody);
+		if (rv && resp->ReplyBody.Asn1Buffer)
+		{
+			/* not a reply of a KDC, or its key could not be sealed: the server must not see it */
+			WLog_ERR(TAG, "refusing to return a KDC reply: %d", rv);
+			SecureZeroMemory(resp->ReplyBody.Asn1Buffer, resp->ReplyBody.Asn1BufferHints.count);
+			winpr_ndr_pointer_release(resp->ReplyBody.Asn1Buffer);
+			resp->ReplyBody.Asn1Buffer = nullptr;
+			resp->ReplyBody.Asn1BufferHints.count = 0;
+		}
+	}
+	resp->KerbProtocolError = rdpear_protocol_error(rv);
 	resp->ReplyBody.Pdu = req->Pdu;
 
 	return 0;
@@ -618,7 +846,7 @@ static UINT32 rdpear_kerb_DecryptApReply(const RDPEAR_SERVICE* rdpear, const Dec
 	krb5_data asn1Data = WINPR_C_ARRAY_INIT;
 	int encType = 0;
 	if (!rdpear_findEncryptedData(req->EncryptedReply, &encType, &asn1Data) || !asn1Data.length)
-		return ERROR_INVALID_DATA;
+		return RDPEAR_STATUS_FAILED;
 
 	resp->Pdu = 0x31;
 	krb5_error_code rv = kerb_do_decrypt(rdpear->krbContext, req->Key, KRB5_KEYUSAGE_AP_REP_ENCPART,
@@ -626,7 +854,7 @@ static UINT32 rdpear_kerb_DecryptApReply(const RDPEAR_SERVICE* rdpear, const Dec
 	if (rv != 0)
 	{
 		WLog_ERR(TAG, "error decrypting");
-		return ERROR_INVALID_DATA;
+		return RDPEAR_STATUS_FAILED;
 	}
 
 	// WLog_DBG(TAG, "response=");
@@ -638,7 +866,7 @@ WINPR_ATTR_NODISCARD
 static UINT32 rdpear_kerb_PackApReply(const RDPEAR_SERVICE* rdpear, const PackApReplyReq* req,
                                       PackApReplyResp* resp)
 {
-	UINT32 status = ERROR_INVALID_DATA;
+	UINT32 status = RDPEAR_STATUS_FAILED;
 	krb5_data asn1Data = WINPR_C_ARRAY_INIT;
 	krb5_data* out = nullptr;
 
@@ -672,6 +900,13 @@ out:
 	return status;
 }
 
+/** @brief lets a failed call be answered: the data must not be missing, but it can be empty */
+static void rdpear_complete_asn1(KERB_ASN1_DATA* asn1)
+{
+	if (!asn1->Asn1Buffer && !rdpear_set_asn1_buffer(asn1, nullptr, 0))
+		WLog_ERR(TAG, "out of memory");
+}
+
 /** @brief handles a Kerberos call
  *
  * @return TRUE if the call is handled, FALSE if it's not supported: it's answered without data
@@ -691,25 +926,36 @@ static BOOL rdpear_kerb_call(const RDPEAR_SERVICE* rdpear, const KerbCredIsoRemo
 		case RemoteCallKerbCreateApReqAuthenticator:
 			output->Status = rdpear_kerb_CreateApReqAuthenticator(
 			    rdpear, &in->CreateApReqAuthenticator, &out->CreateApReqAuthenticator);
+			rdpear_complete_asn1(&out->CreateApReqAuthenticator.Authenticator);
 			return TRUE;
 		case RemoteCallKerbDecryptApReply:
 			output->Status =
 			    rdpear_kerb_DecryptApReply(rdpear, &in->DecryptApReply, &out->DecryptApReply);
+			rdpear_complete_asn1(&out->DecryptApReply);
 			return TRUE;
 		case RemoteCallKerbComputeTgsChecksum:
 			output->Status = rdpear_kerb_ComputeTgsChecksum(rdpear, &in->ComputeTgsChecksum,
 			                                                &out->ComputeTgsChecksum);
+			rdpear_complete_asn1(&out->ComputeTgsChecksum);
 			return TRUE;
 		case RemoteCallKerbBuildEncryptedAuthData:
 			output->Status = rdpear_kerb_BuildEncryptedAuthData(rdpear, &in->BuildEncryptedAuthData,
 			                                                    &out->BuildEncryptedAuthData);
+			rdpear_complete_asn1(&out->BuildEncryptedAuthData);
 			return TRUE;
 		case RemoteCallKerbUnpackKdcReplyBody:
 			output->Status = rdpear_kerb_UnpackKdcReplyBody(rdpear, &in->UnpackKdcReplyBody,
 			                                                &out->UnpackKdcReplyBody);
+			rdpear_complete_asn1(&out->UnpackKdcReplyBody.ReplyBody);
 			return TRUE;
 		case RemoteCallKerbPackApReply:
 			output->Status = rdpear_kerb_PackApReply(rdpear, &in->PackApReply, &out->PackApReply);
+			if (!out->PackApReply.PackedReply)
+			{
+				out->PackApReply.PackedReplyHints.count = 0;
+				out->PackApReply.PackedReply = winpr_ndr_pointer_new(
+				    winpr_ndr_uint8Array_descr(), &out->PackApReply.PackedReplyHints, 0);
+			}
 			return TRUE;
 		default:
 			WLog_DBG(TAG, "Unhandled Kerberos callId=0x%x", input->CallId);
@@ -766,7 +1012,7 @@ static UINT32 rdpear_ntlm_Lm20GetNtlm3ChallengeResponse(const RDPEAR_SERVICE* rd
                                                         const Lm20GetNtlm3ChallengeResponseReq* req,
                                                         Lm20GetNtlm3ChallengeResponseResp* resp)
 {
-	UINT32 status = ERROR_INVALID_DATA;
+	UINT32 status = RDPEAR_STATUS_FAILED;
 	BYTE owf[RDPEAR_NTOWF_LENGTH] = WINPR_C_ARRAY_INIT;
 	BYTE ntowfv2[RDPEAR_NTOWF_LENGTH] = WINPR_C_ARRAY_INIT;
 	BYTE ntProof[16] = WINPR_C_ARRAY_INIT;
@@ -862,7 +1108,7 @@ WINPR_ATTR_NODISCARD
 static UINT32 rdpear_ntlm_CalculateNtResponse(const RDPEAR_SERVICE* rdpear,
                                               const CalculateNtResponseReq* req, NT_RESPONSE* resp)
 {
-	UINT32 status = ERROR_INVALID_DATA;
+	UINT32 status = RDPEAR_STATUS_FAILED;
 	BYTE owf[RDPEAR_NTOWF_LENGTH] = WINPR_C_ARRAY_INIT;
 
 	WLog_DBG(TAG, "-> CalculateNtResponse");
@@ -887,7 +1133,7 @@ static UINT32 rdpear_ntlm_CalculateUserSessionKeyNt(const RDPEAR_SERVICE* rdpear
                                                     const CalculateUserSessionKeyNtReq* req,
                                                     USER_SESSION_KEY* resp)
 {
-	UINT32 status = ERROR_INVALID_DATA;
+	UINT32 status = RDPEAR_STATUS_FAILED;
 	BYTE owf[RDPEAR_NTOWF_LENGTH] = WINPR_C_ARRAY_INIT;
 
 	WLog_DBG(TAG, "-> CalculateUserSessionKeyNt");

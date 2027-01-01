@@ -5,7 +5,7 @@ set(TEST_RDPEAR_DRIVER TestRdpear.c)
 
 disable_warnings_for_directory(${CMAKE_CURRENT_BINARY_DIR})
 
-set(TEST_RDPEAR_TESTS TestNdrEar.c TestRdpearMessages.c TestRdpearKerb.c TestRdpearNtlm.c TestRdpearNtlmLm20.c
+set(TEST_RDPEAR_TESTS TestNdrEar.c TestRdpearMessages.c TestRdpearKerb.c TestRdpearKerbSealed.c TestRdpearNtlm.c TestRdpearNtlmLm20.c
                       TestRdpearNtlmV1.c
 )
 
