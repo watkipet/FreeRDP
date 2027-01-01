@@ -413,7 +413,8 @@ BOOL transport_connect_nla(rdpTransport* transport, BOOL earlyUserAuth)
 	if (!transport_connect_tls(transport))
 		return FALSE;
 
-	if (!settings->Authentication)
+	/* Remote Credential Guard is a promise to authenticate the server. */
+	if (!settings->Authentication && !settings->RemoteCredentialGuard)
 		return TRUE;
 
 	nla_free(rdp->nla);

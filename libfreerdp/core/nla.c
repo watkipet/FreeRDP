@@ -560,6 +560,17 @@ static int nla_client_recv_nego_token(rdpNla* nla)
 		case 1: /* completed */
 		{
 			int res = -1;
+
+			/* Before version 5 the server can choose what the client encrypts here (CVE-2018-0886).
+			 * Every server with Remote Credential Guard can do better. */
+			if ((nla->peerVersion < 5) &&
+			    freerdp_settings_get_bool(nla->rdpcontext->settings, FreeRDP_RemoteCredentialGuard))
+			{
+				WLog_ERR(TAG, "CredSSP version %" PRIu32 " is too old for remote credential guard",
+				         nla->peerVersion);
+				return -1;
+			}
+
 			if (nla->peerVersion < 5)
 				res = nla_encrypt_public_key_echo(nla);
 			else
