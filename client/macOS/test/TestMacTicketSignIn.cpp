@@ -36,17 +36,6 @@ static std::optional<LoginTicket> findTicket(const std::string& host)
 	return LoginTicket{ "Jane", "EXAMPLE.COM", "API:" };
 }
 
-static int questions = 0;
-static bool isAgreed = true;
-
-static bool agree(const std::string& host, const LoginTicket& ticket)
-{
-	questions++;
-	CHECK(host == "server.example.com");
-	CHECK(ticket.user == "Jane");
-	return isAgreed;
-}
-
 struct Settings
 {
 	rdpSettings* s = freerdp_settings_new(0);
@@ -76,7 +65,7 @@ template <typename Change> static bool isUsed(Change change)
 {
 	Settings settings;
 	change(settings);
-	TicketSignIn ticket(settings.s, findTicket, agree);
+	TicketSignIn ticket(settings.s, findTicket);
 	const bool result = ticket.begin();
 	CHECK(result == ticket.isActive());
 	CHECK(result == settings.isOn(FreeRDP_RemoteCredentialGuard));
@@ -119,15 +108,6 @@ static void testWhen()
 	CHECK(!isUsed([](Settings& s) { s.set(FreeRDP_Authentication, false); }));
 	CHECK(!isUsed([](Settings& s) { s.set(FreeRDP_DisableCredentialsDelegation, true); }));
 	CHECK(searches == 0);
-
-	/* Only ask if the ticket is of any use, and respect the answer. */
-	questions = 0;
-	CHECK(!isUsed([](Settings& s) { s.set(FreeRDP_Username, "admin"); }));
-	CHECK(questions == 0);
-	isAgreed = false;
-	CHECK(!isUsed([](Settings&) {}));
-	CHECK(questions == 1);
-	isAgreed = true;
 }
 
 /** The certificate is only trusted because these settings leave nothing but Kerberos. */
@@ -136,7 +116,7 @@ static void testNothingElseIsAllowed()
 	Settings settings;
 	settings.set(FreeRDP_RdpSecurity, true);
 	settings.set(FreeRDP_ExtSecurity, true);
-	TicketSignIn ticket(settings.s, findTicket, agree);
+	TicketSignIn ticket(settings.s, findTicket);
 	CHECK(!ticket.vouchesForCertificate(VERIFY_CERT_FLAG_NONE));
 	CHECK(ticket.begin());
 
@@ -167,7 +147,7 @@ static void testGivingUp()
 	settings.set(FreeRDP_RdstlsSecurity, true);
 	rdpSettings* before = freerdp_settings_clone(settings.s);
 	CHECK(before);
-	TicketSignIn ticket(settings.s, findTicket, agree);
+	TicketSignIn ticket(settings.s, findTicket);
 	CHECK(ticket.begin());
 	/* as crypto/tls.c does with the answer */
 	settings.set(FreeRDP_AcceptedCert, "certificate");
@@ -192,7 +172,7 @@ static void testGivingUp()
 static void testPassword()
 {
 	Settings settings;
-	TicketSignIn ticket(settings.s, findTicket, agree);
+	TicketSignIn ticket(settings.s, findTicket);
 	CHECK(ticket.begin());
 	CHECK(ticket.isPasswordWorthTrying(FREERDP_ERROR_SECURITY_NEGO_CONNECT_FAILED));
 	CHECK(ticket.isPasswordWorthTrying(FREERDP_ERROR_CONNECT_LOGON_FAILURE));

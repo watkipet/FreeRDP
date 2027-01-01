@@ -55,7 +55,6 @@
 #include "MacRailWindowSystem.hpp"
 #include "SessionObserver.hpp"
 #include "TicketSignIn.hpp"
-#include "TrustedServers.hpp"
 
 #define TAG CLIENT_TAG("macos")
 
@@ -233,7 +232,6 @@ namespace mac
 		/** @return false if the connection broke */
 		bool connect();
 		std::optional<LoginTicket> findTicket(const std::string& host);
-		bool agreeToTicket(const std::string& host, const LoginTicket& ticket);
 		bool loop();
 		void runTasks();
 		std::string endMessage(bool isLost) const;
@@ -553,30 +551,10 @@ namespace mac
 		return {};
 	}
 
-	bool Session::Impl::agreeToTicket(const std::string& host, const LoginTicket& ticket)
-	{
-		if (TrustedServers::contains(host))
-			return true;
-		const std::string title = "Sign in to " + host + " without a password?";
-		const std::string question =
-		    "This signs you in as " + ticket.user + "@" + ticket.realm + ".\n\nWhile you are connected, the computer can sign in to others on "
-		    "the network as you. Your password and the key of your Kerberos ticket stay on this Mac. "
-		    "Only agree if you trust the computer. You will not be asked again for it.";
-		const auto answer = _questions.ask<bool>(
-		    [&](const auto& reply) { _observer.askMessage(title, question, true, reply); });
-		if (!answer.value_or(false))
-			return false;
-		TrustedServers::add(host);
-		return true;
-	}
-
 	bool Session::Impl::connect()
 	{
 		freerdp* instance = _context->instance;
-		_ticket.emplace(
-		    settings(), [this](const std::string& host) { return findTicket(host); },
-		    [this](const std::string& host, const LoginTicket& ticket)
-		    { return agreeToTicket(host, ticket); });
+		_ticket.emplace(settings(), [this](const std::string& host) { return findTicket(host); });
 		if (_ticket->begin())
 		{
 			if (freerdp_connect(instance))

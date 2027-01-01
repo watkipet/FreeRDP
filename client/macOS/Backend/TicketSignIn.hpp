@@ -32,8 +32,8 @@ namespace mac
 	 *
 	 *  The server gets neither a password nor the key of the ticket (Remote Credential Guard), but the
 	 *  client answers its Kerberos requests. It can act for the user during the connection, and with
-	 *  the tickets it got for other services until these expire, so the user has to trust it. The
-	 *  server has to allow this, so be ready to give up and ask for a password.
+	 *  the tickets it got for other services until these expire. As on Windows, nobody asks the user
+	 *  about that. The server has to allow this, so be ready to give up and ask for a password.
 	 *
 	 *  This also replaces the question about the certificate. Only the right server can read the ticket,
 	 *  and it confirms the key of its certificate with it before it gets anything else. That holds only
@@ -43,10 +43,7 @@ namespace mac
 	  public:
 		using Find = std::function<std::optional<LoginTicket>(const std::string& host)>;
 
-		/** Whether the user trusts this server with the ticket */
-		using Agree = std::function<bool(const std::string& host, const LoginTicket& ticket)>;
-
-		TicketSignIn(rdpSettings* settings, Find find, Agree agree);
+		TicketSignIn(rdpSettings* settings, Find find);
 
 		/** Changes the settings if there is a ticket, and the user wants nothing else.
 		 *  @return whether it did */
@@ -77,7 +74,6 @@ namespace mac
 
 		rdpSettings* _settings;
 		Find _find;
-		Agree _agree;
 		bool _isActive = false;
 		Saved _saved = {};
 	};

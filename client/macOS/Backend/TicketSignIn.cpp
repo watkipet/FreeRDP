@@ -51,8 +51,8 @@ namespace mac
 		}
 	}
 
-	TicketSignIn::TicketSignIn(rdpSettings* settings, Find find, Agree agree)
-	    : _settings(settings), _find(std::move(find)), _agree(std::move(agree))
+	TicketSignIn::TicketSignIn(rdpSettings* settings, Find find)
+	    : _settings(settings), _find(std::move(find))
 	{
 	}
 
@@ -95,9 +95,8 @@ namespace mac
 	{
 		if (_isActive || !isWanted())
 			return _isActive;
-		const std::string host = text(_settings, FreeRDP_ServerHostname);
-		const auto ticket = _find(host);
-		if (!ticket || !isSameUser(*ticket) || !_agree(host, *ticket))
+		const auto ticket = _find(text(_settings, FreeRDP_ServerHostname));
+		if (!ticket || !isSameUser(*ticket))
 			return false;
 
 		const auto isOn = [this](FreeRDP_Settings_Keys_Bool key)
