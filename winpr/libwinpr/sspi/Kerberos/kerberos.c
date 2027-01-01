@@ -556,6 +556,11 @@ static SECURITY_STATUS SEC_ENTRY kerberos_AcquireCredentialsHandleA(
 	else
 		own_ccache = TRUE;
 
+	/* Without a password only existing tickets count. Asking for one anyway sends a wrong password,
+	 * which can lock the account, and a new cache replaces the tickets of the user. */
+	const BOOL canRequestTicket = (password && (strnlen(password, 1) > 0)) ||
+	                              (krb_settings && krb_settings->pkinitX509Identity);
+
 	if (principal)
 	{
 		/* Use the cache of the collection that is initialized with the right principal. On a
@@ -563,6 +568,11 @@ static SECURITY_STATUS SEC_ENTRY kerberos_AcquireCredentialsHandleA(
 		const krb5_error_code match = krb5_cc_cache_match(ctx, principal, &ccache);
 		if (match == KRB5_CC_NOTFOUND)
 		{
+			if ((fCredentialUse & SECPKG_CRED_OUTBOUND) && !canRequestTicket)
+			{
+				WLog_INFO(TAG, "no tickets of this user, and no password to request them");
+				goto cleanup;
+			}
 			if (own_ccache)
 			{
 				if (krb_log_exec(krb5_cc_new_unique, ctx, default_ccache_type, nullptr, &ccache))
@@ -647,6 +657,12 @@ static SECURITY_STATUS SEC_ENTRY kerberos_AcquireCredentialsHandleA(
 		krb5_free_cred_contents(ctx, &creds);
 		if (rv)
 		{
+			if (!canRequestTicket)
+			{
+				WLog_INFO(TAG, "no valid ticket, and no password to request one");
+				goto cleanup;
+			}
+
 			krb5_error_code ret = krb_log_exec(krb5glue_get_init_creds, ctx, principal, ccache,
 			                                   krb5_prompter, password, krb_settings);
 
