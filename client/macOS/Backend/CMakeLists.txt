@@ -39,6 +39,8 @@ add_library(
   SessionObserver.hpp
   TicketSignIn.cpp
   TicketSignIn.hpp
+  TrustedServers.cpp
+  TrustedServers.hpp
   Types.hpp
 )
 target_link_libraries(

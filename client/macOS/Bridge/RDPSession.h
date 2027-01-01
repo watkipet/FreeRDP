@@ -138,6 +138,7 @@ NS_SWIFT_SENDABLE
 @end
 
 @interface RDPMessageQuestion : NSObject
+@property(readonly, copy) NSString *title;
 @property(readonly, copy) NSString *text;
 @property(readonly) BOOL needsConsent;
 - (void)answer:(BOOL)accepted;

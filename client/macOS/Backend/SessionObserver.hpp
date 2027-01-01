@@ -59,7 +59,8 @@ namespace mac
 		virtual void askCertificate(const CertificateQuestion& question,
 		                            CertificateReply reply) = 0;
 		using MessageReply = std::function<void(bool accepted)>;
-		virtual void askMessage(const std::string& text, bool needsConsent, MessageReply reply) = 0;
+		virtual void askMessage(const std::string& title, const std::string& text,
+		                        bool needsConsent, MessageReply reply) = 0;
 		/** The questions are pointless now, the user cancelled the connection. */
 		virtual void questionsCancelled() = 0;
 

@@ -30,8 +30,9 @@ namespace mac
 {
 	/** Signs in with the Kerberos ticket the user got when signing in to the Mac.
 	 *
-	 *  The server gets no password but may use the ticket while the connection lasts (Remote Credential
-	 *  Guard). It has to allow that, so be ready to give up and ask for a password.
+	 *  The server gets no password, but a copy of the ticket (Remote Credential Guard). It can act for
+	 *  the user with it until the ticket expires, also after the connection, so the user has to trust
+	 *  it. The server has to allow this, so be ready to give up and ask for a password.
 	 *
 	 *  This also replaces the question about the certificate. Only the right server can read the ticket,
 	 *  and it confirms the key of its certificate with it before it gets anything else. That holds only
@@ -41,7 +42,10 @@ namespace mac
 	  public:
 		using Find = std::function<std::optional<LoginTicket>(const std::string& host)>;
 
-		explicit TicketSignIn(rdpSettings* settings, Find find = findLoginTicket);
+		/** Whether the user trusts this server with the ticket */
+		using Agree = std::function<bool(const std::string& host, const LoginTicket& ticket)>;
+
+		TicketSignIn(rdpSettings* settings, Find find, Agree agree);
 
 		/** Changes the settings if there is a ticket, and the user wants nothing else.
 		 *  @return whether it did */
@@ -49,6 +53,9 @@ namespace mac
 
 		/** Restores the settings, and forgets the certificate that was only good for the ticket. */
 		[[nodiscard]] bool giveUp();
+
+		/** Whether a password can help after this error of freerdp_connect() */
+		[[nodiscard]] bool isPasswordWorthTrying(UINT32 error) const;
 
 		[[nodiscard]] bool isActive() const { return _isActive; }
 
@@ -69,6 +76,7 @@ namespace mac
 
 		rdpSettings* _settings;
 		Find _find;
+		Agree _agree;
 		bool _isActive = false;
 		Saved _saved = {};
 	};

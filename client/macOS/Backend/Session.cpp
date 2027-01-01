@@ -22,6 +22,8 @@
 #include <chrono>
 #include <csignal>
 #include <deque>
+#include <future>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -53,6 +55,7 @@
 #include "MacRailWindowSystem.hpp"
 #include "SessionObserver.hpp"
 #include "TicketSignIn.hpp"
+#include "TrustedServers.hpp"
 
 #define TAG CLIENT_TAG("macos")
 
@@ -229,6 +232,8 @@ namespace mac
 		void run();
 		/** @return false if the connection broke */
 		bool connect();
+		std::optional<LoginTicket> findTicket(const std::string& host);
+		bool agreeToTicket(const std::string& host, const LoginTicket& ticket);
 		bool loop();
 		void runTasks();
 		std::string endMessage(bool isLost) const;
@@ -532,21 +537,52 @@ namespace mac
 		_observer.ended(message);
 	}
 
+	/** The domain may be out of reach, and then takes long to find out. Nobody should wait for that. */
+	std::optional<LoginTicket> Session::Impl::findTicket(const std::string& host)
+	{
+		auto result = std::make_shared<std::promise<std::optional<LoginTicket>>>();
+		auto future = result->get_future();
+		std::thread([result, host] { result->set_value(findLoginTicket(host)); }).detach();
+
+		const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+		while (!_isStopped && (std::chrono::steady_clock::now() < limit))
+		{
+			if (future.wait_for(std::chrono::milliseconds(50)) == std::future_status::ready)
+				return future.get();
+		}
+		return {};
+	}
+
+	bool Session::Impl::agreeToTicket(const std::string& host, const LoginTicket& ticket)
+	{
+		if (TrustedServers::contains(host))
+			return true;
+		const std::string title = "Sign in to " + host + " without a password?";
+		const std::string question =
+		    "This signs you in as " + ticket.user + "@" + ticket.realm + ".\n\nThe computer gets a copy of your Kerberos ticket and can act for "
+		    "you on the network until the ticket expires. Only agree if you trust it. You will not be "
+		    "asked again for this computer.";
+		const auto answer = _questions.ask<bool>(
+		    [&](const auto& reply) { _observer.askMessage(title, question, true, reply); });
+		if (!answer.value_or(false))
+			return false;
+		TrustedServers::add(host);
+		return true;
+	}
+
 	bool Session::Impl::connect()
 	{
 		freerdp* instance = _context->instance;
-		_ticket.emplace(settings());
+		_ticket.emplace(
+		    settings(), [this](const std::string& host) { return findTicket(host); },
+		    [this](const std::string& host, const LoginTicket& ticket)
+		    { return agreeToTicket(host, ticket); });
 		if (_ticket->begin())
 		{
 			if (freerdp_connect(instance))
 				return true;
-			/* A server that is not there will not answer a password either. */
 			const UINT32 error = freerdp_get_last_error(_context);
-			const bool isUnreachable = (error == FREERDP_ERROR_DNS_NAME_NOT_FOUND) ||
-			                           (error == FREERDP_ERROR_DNS_ERROR) ||
-			                           (error == FREERDP_ERROR_CONNECT_FAILED);
-			const bool isRestored = _ticket->giveUp();
-			if (_isStopped || isUnreachable || !isRestored)
+			if (_isStopped || !_ticket->isPasswordWorthTrying(error) || !_ticket->giveUp())
 				return false;
 			WLog_INFO(TAG, "the server does not accept the Kerberos ticket (%s), trying a password",
 			          freerdp_get_last_error_name(error));
@@ -618,6 +654,9 @@ namespace mac
 		/* The screens may have changed. A RemoteApp asks for all of them from the start. */
 		const bool isRemoteApp = flag(FreeRDP_RemoteApplicationMode);
 		if (isRemoteApp && !prepareDesktop())
+			return false;
+		/* It may have expired, for example while the Mac was asleep. */
+		if (_ticket && _ticket->isActive() && !hasLoginTicket() && !_ticket->giveUp())
 			return false;
 		if (!client_auto_reconnect_ex(_context->instance, nullptr))
 			return false;
@@ -1080,7 +1119,7 @@ namespace mac
 		const bool needsConsent = isConsentMandatory && (type == GATEWAY_MESSAGE_CONSENT);
 		return self._questions
 		    .ask<bool>([&](const auto& reply)
-		               { self._observer.askMessage(content, needsConsent, reply); })
+		               { self._observer.askMessage("Message of the gateway", content, needsConsent, reply); })
 		    .value_or(false);
 	}
 

@@ -248,12 +248,14 @@ static NSCursor *toCursor(const mac::Cursor &cursor)
 	mac::SessionObserver::MessageReply _reply;
 }
 
-- (instancetype)initWithText:(const std::string &)text
-                needsConsent:(BOOL)needsConsent
-                       reply:(mac::SessionObserver::MessageReply)reply
+- (instancetype)initWithTitle:(const std::string &)title
+                         text:(const std::string &)text
+                 needsConsent:(BOOL)needsConsent
+                        reply:(mac::SessionObserver::MessageReply)reply
 {
 	if (self = [super init])
 	{
+		_title = toString(title);
 		_text = toString(text);
 		_needsConsent = needsConsent;
 		_reply = std::move(reply);
@@ -315,11 +317,12 @@ class MainThreadObserver : public mac::SessionObserver
 			[delegate session:session needsTrust:object];
 		});
 	}
-	void askMessage(const std::string &text, bool needsConsent, MessageReply reply) override
+	void askMessage(const std::string &title, const std::string &text, bool needsConsent, MessageReply reply) override
 	{
-		auto *object = [[RDPMessageQuestion alloc] initWithText:text
-		                                           needsConsent:needsConsent
-		                                                  reply:reply];
+		auto *object = [[RDPMessageQuestion alloc] initWithTitle:title
+		                                                    text:text
+		                                            needsConsent:needsConsent
+		                                                   reply:reply];
 		tell(^(RDPSession *session, Delegate delegate) {
 			[delegate session:session showsMessage:object];
 		});

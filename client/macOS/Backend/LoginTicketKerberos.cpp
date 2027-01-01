@@ -17,8 +17,11 @@
 
 #include "LoginTicket.hpp"
 
+#include <climits>
 #include <cstdlib>
-#include <mutex>
+#include <cstring>
+
+#include <unistd.h>
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <GSS/GSS.h>
@@ -33,24 +36,44 @@ namespace mac
 	{
 		/** The Kerberos library of FreeRDP reads no settings of macOS. The file in the application comes
 		 *  first: the name of the server must not depend on DNS, because it is what tells the right
-		 *  server from a wrong one. */
-		void useConfiguration()
+		 *  server from a wrong one.
+		 *  @return false if that cannot be sure */
+		bool useConfiguration()
 		{
 			CFBundleRef bundle = CFBundleGetMainBundle();
 			CFURLRef url = bundle ? CFBundleCopyResourceURL(bundle, CFSTR("krb5"), CFSTR("conf"), nullptr)
 			                      : nullptr;
 			if (!url)
-				return;
+				return false;
 			char path[PATH_MAX] = {};
 			const bool isPath = CFURLGetFileSystemRepresentation(
 			    url, true, reinterpret_cast<UInt8*>(path), sizeof(path));
 			CFRelease(url);
-			if (!isPath)
-				return;
+			/* A colon separates files. */
+			if (!isPath || strchr(path, ':') || (access(path, R_OK) != 0))
+				return false;
 			const char* others = getenv("KRB5_CONFIG");
 			const std::string files =
 			    std::string(path) + ":" + (others ? others : "/etc/krb5.conf");
-			(void)setenv("KRB5_CONFIG", files.c_str(), 1);
+			return setenv("KRB5_CONFIG", files.c_str(), 1) == 0;
+		}
+
+		/** Once, as the environment belongs to the whole application */
+		bool isConfigured()
+		{
+			static const bool result = useConfiguration();
+			return result;
+		}
+
+		gss_cred_id_t acquire()
+		{
+			OM_uint32 minor = 0;
+			gss_cred_id_t credential = GSS_C_NO_CREDENTIAL;
+			gss_OID_set_desc mechanisms = { 1, GSS_KRB5_MECHANISM };
+			if (gss_acquire_cred(&minor, GSS_C_NO_NAME, GSS_C_INDEFINITE, &mechanisms,
+			                     GSS_C_INITIATE, &credential, nullptr, nullptr) != GSS_S_COMPLETE)
+				return GSS_C_NO_CREDENTIAL;
+			return credential;
 		}
 
 		std::string nameOf(gss_cred_id_t credential)
@@ -93,14 +116,14 @@ namespace mac
 
 	std::optional<LoginTicket> findLoginTicket(const std::string& host)
 	{
-		static std::once_flag isConfigured;
-		std::call_once(isConfigured, useConfiguration);
-
+		if (!isConfigured())
+		{
+			WLog_WARN(TAG, "krb5.conf is missing in the application, not using Kerberos");
+			return {};
+		}
 		OM_uint32 minor = 0;
-		gss_cred_id_t credential = GSS_C_NO_CREDENTIAL;
-		gss_OID_set_desc mechanisms = { 1, GSS_KRB5_MECHANISM };
-		if (gss_acquire_cred(&minor, GSS_C_NO_NAME, GSS_C_INDEFINITE, &mechanisms, GSS_C_INITIATE,
-		                     &credential, nullptr, nullptr) != GSS_S_COMPLETE)
+		gss_cred_id_t credential = acquire();
+		if (credential == GSS_C_NO_CREDENTIAL)
 			return {};
 		const std::string name = nameOf(credential);
 		const bool isUsable = canReach(credential, host);
@@ -113,5 +136,19 @@ namespace mac
 			return {};
 		}
 		return LoginTicket{ name.substr(0, at), name.substr(at + 1), "API:" };
+	}
+
+	bool hasLoginTicket()
+	{
+		OM_uint32 minor = 0;
+		OM_uint32 seconds = 0;
+		gss_cred_id_t credential = acquire();
+		if (credential == GSS_C_NO_CREDENTIAL)
+			return false;
+		const OM_uint32 major =
+		    gss_inquire_cred(&minor, credential, nullptr, &seconds, nullptr, nullptr);
+		(void)gss_release_cred(&minor, &credential);
+		/* FreeRDP wants a minute as well. */
+		return (major == GSS_S_COMPLETE) && (seconds > 60);
 	}
 }

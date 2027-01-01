@@ -35,4 +35,7 @@ namespace mac
 	 *  Asks the domain, so it can take a while. LoginTicketKerberos.cpp or LoginTicketNone.cpp,
 	 *  depending on whether FreeRDP is built with Kerberos. */
 	[[nodiscard]] std::optional<LoginTicket> findLoginTicket(const std::string& host);
+
+	/** Whether the user still has a ticket. Does not ask the domain. */
+	[[nodiscard]] bool hasLoginTicket();
 }

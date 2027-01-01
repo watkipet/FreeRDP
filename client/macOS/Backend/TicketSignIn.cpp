@@ -20,6 +20,7 @@
 #include <strings.h>
 
 #include <freerdp/channels/rdpear.h>
+#include <freerdp/error.h>
 #include <freerdp/freerdp.h>
 #include <freerdp/log.h>
 #include <winpr/winsock.h>
@@ -50,8 +51,8 @@ namespace mac
 		}
 	}
 
-	TicketSignIn::TicketSignIn(rdpSettings* settings, Find find)
-	    : _settings(settings), _find(std::move(find))
+	TicketSignIn::TicketSignIn(rdpSettings* settings, Find find, Agree agree)
+	    : _settings(settings), _find(std::move(find)), _agree(std::move(agree))
 	{
 	}
 
@@ -61,6 +62,7 @@ namespace mac
 		{ return freerdp_settings_get_bool(_settings, key) == TRUE; };
 		const std::string host = text(_settings, FreeRDP_ServerHostname);
 		return !host.empty() && !isAddress(host) && isOn(FreeRDP_NlaSecurity) &&
+		       isOn(FreeRDP_Authentication) && !isOn(FreeRDP_DisableCredentialsDelegation) &&
 		       /* The user chose another way to sign in. */
 		       text(_settings, FreeRDP_Password).empty() &&
 		       text(_settings, FreeRDP_PasswordHash).empty() &&
@@ -93,8 +95,9 @@ namespace mac
 	{
 		if (_isActive || !isWanted())
 			return _isActive;
-		const auto ticket = _find(text(_settings, FreeRDP_ServerHostname));
-		if (!ticket || !isSameUser(*ticket))
+		const std::string host = text(_settings, FreeRDP_ServerHostname);
+		const auto ticket = _find(host);
+		if (!ticket || !isSameUser(*ticket) || !_agree(host, *ticket))
 			return false;
 
 		const auto isOn = [this](FreeRDP_Settings_Keys_Bool key)
@@ -158,6 +161,31 @@ namespace mac
 		       freerdp_settings_set_bool(_settings, FreeRDP_RdpSecurity, _saved.rdp) &&
 		       freerdp_settings_set_bool(_settings, FreeRDP_AadSecurity, _saved.aad) &&
 		       freerdp_settings_set_bool(_settings, FreeRDP_RdstlsSecurity, _saved.rdstls);
+	}
+
+	bool TicketSignIn::isPasswordWorthTrying(UINT32 error) const
+	{
+		/* It succeeds without a session. */
+		if (freerdp_settings_get_bool(_settings, FreeRDP_AuthenticationOnly))
+			return false;
+		/* The server accepted the ticket and sent the client to another one. */
+		if (freerdp_settings_get_uint32(_settings, FreeRDP_RedirectionFlags) != 0)
+			return false;
+		switch (error)
+		{
+			case FREERDP_ERROR_SUCCESS:
+			case FREERDP_ERROR_SECURITY_NEGO_CONNECT_FAILED:
+			case FREERDP_ERROR_CONNECT_TRANSPORT_FAILED:
+			case FREERDP_ERROR_AUTHENTICATION_FAILED:
+			case FREERDP_ERROR_CONNECT_LOGON_FAILURE:
+			case FREERDP_ERROR_CONNECT_ACCESS_DENIED:
+			case FREERDP_ERROR_CONNECT_ACCOUNT_RESTRICTION:
+			case FREERDP_ERROR_CONNECT_NO_OR_MISSING_CREDENTIALS:
+			case FREERDP_ERROR_CONNECT_KDC_UNREACHABLE:
+				return true;
+			default:
+				return false;
+		}
 	}
 
 	bool TicketSignIn::vouchesForCertificate(DWORD flags) const

@@ -153,7 +153,7 @@ private struct MessagePrompt: View {
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: 16) {
-			Text("Message of the gateway").font(.headline)
+			Text(question.title).font(.headline)
 			ScrollView {
 				Text(question.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
 			}

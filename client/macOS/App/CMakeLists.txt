@@ -30,7 +30,7 @@ target_compile_options(freerdp-macos-bridge PRIVATE -fobjc-arc)
 target_link_libraries(freerdp-macos-bridge PUBLIC freerdp-macos-backend "-framework AppKit" "-framework Carbon")
 
 set(ICON ${PROJECT_SOURCE_DIR}/../../resources/FreeRDP_OSX.icns)
-set_source_files_properties(${ICON} krb5.conf PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+set(RESOURCES ${ICON} ${CMAKE_CURRENT_SOURCE_DIR}/krb5.conf)
 
 # Everything except for the start, which the test of the user interface replaces
 set(SOURCES
@@ -62,7 +62,7 @@ function(use_bridge target)
   set_target_properties(${target} PROPERTIES Swift_LANGUAGE_VERSION 6 INTERPROCEDURAL_OPTIMIZATION OFF)
 endfunction()
 
-add_executable(freerdp-macos-app MACOSX_BUNDLE ${ICON} krb5.conf main.swift ${SOURCES})
+add_executable(freerdp-macos-app MACOSX_BUNDLE main.swift ${SOURCES})
 use_bridge(freerdp-macos-app)
 set_target_properties(
   freerdp-macos-app
@@ -74,6 +74,15 @@ set_target_properties(
              MACOSX_BUNDLE_ICON_FILE FreeRDP_OSX.icns
              MACOSX_BUNDLE_SHORT_VERSION_STRING ${FREERDP_VERSION}
              MACOSX_BUNDLE_BUNDLE_VERSION ${FREERDP_VERSION}
+)
+# MACOSX_PACKAGE_LOCATION does nothing in a Swift target with Ninja: no target depends on the copies.
+set_property(TARGET freerdp-macos-app APPEND PROPERTY LINK_DEPENDS ${RESOURCES})
+add_custom_command(
+  TARGET freerdp-macos-app POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_BUNDLE_CONTENT_DIR:freerdp-macos-app>/Resources
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${RESOURCES}
+          $<TARGET_BUNDLE_CONTENT_DIR:freerdp-macos-app>/Resources
+  VERBATIM
 )
 install(TARGETS freerdp-macos-app BUNDLE DESTINATION . COMPONENT client)
 

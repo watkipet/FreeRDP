@@ -23,4 +23,9 @@ namespace mac
 	{
 		return {};
 	}
+
+	bool hasLoginTicket()
+	{
+		return false;
+	}
 }

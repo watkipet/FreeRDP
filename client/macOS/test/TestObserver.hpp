@@ -44,7 +44,8 @@ class TestObserver : public mac::SessionObserver
 	{
 		reply(mac::CertificateAnswer::Reject);
 	}
-	void askMessage(const std::string& /*text*/, bool /*needsConsent*/, MessageReply reply) override
+	void askMessage(const std::string& /*title*/, const std::string& /*text*/,
+	                bool /*needsConsent*/, MessageReply reply) override
 	{
 		reply(false);
 	}

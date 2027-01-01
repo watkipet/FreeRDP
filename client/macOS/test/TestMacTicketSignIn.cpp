@@ -17,6 +17,7 @@
 
 #include <string>
 
+#include <freerdp/error.h>
 #include <freerdp/freerdp.h>
 #include <freerdp/settings.h>
 
@@ -33,6 +34,17 @@ static std::optional<LoginTicket> findTicket(const std::string& host)
 	if (host != "server.example.com")
 		return {};
 	return LoginTicket{ "Jane", "EXAMPLE.COM", "API:" };
+}
+
+static int questions = 0;
+static bool isAgreed = true;
+
+static bool agree(const std::string& host, const LoginTicket& ticket)
+{
+	questions++;
+	CHECK(host == "server.example.com");
+	CHECK(ticket.user == "Jane");
+	return isAgreed;
 }
 
 struct Settings
@@ -64,7 +76,7 @@ template <typename Change> static bool isUsed(Change change)
 {
 	Settings settings;
 	change(settings);
-	TicketSignIn ticket(settings.s, findTicket);
+	TicketSignIn ticket(settings.s, findTicket, agree);
 	const bool result = ticket.begin();
 	CHECK(result == ticket.isActive());
 	CHECK(result == settings.isOn(FreeRDP_RemoteCredentialGuard));
@@ -104,16 +116,27 @@ static void testWhen()
 	CHECK(!isUsed([](Settings& s) { s.set(FreeRDP_GatewayEnabled, true); }));
 	CHECK(!isUsed([](Settings& s) { s.set(FreeRDP_ServerHostname, "192.0.2.1"); }));
 	CHECK(!isUsed([](Settings& s) { s.set(FreeRDP_ServerHostname, "2001:db8::1"); }));
+	CHECK(!isUsed([](Settings& s) { s.set(FreeRDP_Authentication, false); }));
+	CHECK(!isUsed([](Settings& s) { s.set(FreeRDP_DisableCredentialsDelegation, true); }));
 	CHECK(searches == 0);
+
+	/* Only ask if the ticket is of any use, and respect the answer. */
+	questions = 0;
+	CHECK(!isUsed([](Settings& s) { s.set(FreeRDP_Username, "admin"); }));
+	CHECK(questions == 0);
+	isAgreed = false;
+	CHECK(!isUsed([](Settings&) {}));
+	CHECK(questions == 1);
+	isAgreed = true;
 }
 
-/** The certificate is only trusted because nothing but Kerberos can follow. */
+/** The certificate is only trusted because these settings leave nothing but Kerberos. */
 static void testNothingElseIsAllowed()
 {
 	Settings settings;
 	settings.set(FreeRDP_RdpSecurity, true);
 	settings.set(FreeRDP_ExtSecurity, true);
-	TicketSignIn ticket(settings.s, findTicket);
+	TicketSignIn ticket(settings.s, findTicket, agree);
 	CHECK(!ticket.vouchesForCertificate(VERIFY_CERT_FLAG_NONE));
 	CHECK(ticket.begin());
 
@@ -137,8 +160,14 @@ static void testGivingUp()
 {
 	Settings settings;
 	settings.set(FreeRDP_Username, "jane");
-	const bool hadTls = settings.isOn(FreeRDP_TlsSecurity);
-	TicketSignIn ticket(settings.s, findTicket);
+	settings.set(FreeRDP_Domain, "EXAMPLE");
+	settings.set(FreeRDP_RdpSecurity, true);
+	settings.set(FreeRDP_ExtSecurity, true);
+	settings.set(FreeRDP_AadSecurity, true);
+	settings.set(FreeRDP_RdstlsSecurity, true);
+	rdpSettings* before = freerdp_settings_clone(settings.s);
+	CHECK(before);
+	TicketSignIn ticket(settings.s, findTicket, agree);
 	CHECK(ticket.begin());
 	/* as crypto/tls.c does with the answer */
 	settings.set(FreeRDP_AcceptedCert, "certificate");
@@ -153,9 +182,30 @@ static void testGivingUp()
 	CHECK(settings.text(FreeRDP_AuthenticationPackageList).empty());
 	CHECK(settings.text(FreeRDP_KerberosCache).empty());
 	CHECK(settings.text(FreeRDP_Username) == "jane");
-	CHECK(settings.text(FreeRDP_Domain).empty());
-	CHECK(settings.isOn(FreeRDP_NlaSecurity));
-	CHECK(settings.isOn(FreeRDP_TlsSecurity) == hadTls);
+	CHECK(settings.text(FreeRDP_Domain) == "EXAMPLE");
+	for (const auto key : { FreeRDP_RdpSecurity, FreeRDP_TlsSecurity, FreeRDP_NlaSecurity,
+	                        FreeRDP_ExtSecurity, FreeRDP_AadSecurity, FreeRDP_RdstlsSecurity })
+		CHECK(settings.isOn(key) == static_cast<bool>(freerdp_settings_get_bool(before, key)));
+	freerdp_settings_free(before);
+}
+
+static void testPassword()
+{
+	Settings settings;
+	TicketSignIn ticket(settings.s, findTicket, agree);
+	CHECK(ticket.begin());
+	CHECK(ticket.isPasswordWorthTrying(FREERDP_ERROR_SECURITY_NEGO_CONNECT_FAILED));
+	CHECK(ticket.isPasswordWorthTrying(FREERDP_ERROR_CONNECT_LOGON_FAILURE));
+	CHECK(!ticket.isPasswordWorthTrying(FREERDP_ERROR_CONNECT_CANCELLED));
+	CHECK(!ticket.isPasswordWorthTrying(FREERDP_ERROR_DNS_NAME_NOT_FOUND));
+	CHECK(!ticket.isPasswordWorthTrying(FREERDP_ERROR_CONNECT_FAILED));
+	CHECK(!ticket.isPasswordWorthTrying(FREERDP_ERROR_CONNECT_ACCOUNT_LOCKED_OUT));
+
+	settings.set(FreeRDP_AuthenticationOnly, true);
+	CHECK(!ticket.isPasswordWorthTrying(FREERDP_ERROR_CONNECT_LOGON_FAILURE));
+	settings.set(FreeRDP_AuthenticationOnly, false);
+	CHECK(freerdp_settings_set_uint32(settings.s, FreeRDP_RedirectionFlags, 1));
+	CHECK(!ticket.isPasswordWorthTrying(FREERDP_ERROR_CONNECT_LOGON_FAILURE));
 }
 
 int main()
@@ -163,5 +213,6 @@ int main()
 	testWhen();
 	testNothingElseIsAllowed();
 	testGivingUp();
+	testPassword();
 	return 0;
 }
