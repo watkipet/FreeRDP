@@ -365,9 +365,10 @@ typedef struct
 
 typedef struct
 {
-	BOOL AreNtOwfsEqual;
-	BOOL AreLmOwfsEqual;
-	BOOL AreShaOwfsEqual;
+	/* ULONG on the wire: BOOL has another size on some platforms */
+	UINT32 AreNtOwfsEqual;
+	UINT32 AreLmOwfsEqual;
+	UINT32 AreShaOwfsEqual;
 } CompareCredentialsResp;
 
 /** @brief 2.2.1.3.7 NtlmCredIsoRemoteInput */
