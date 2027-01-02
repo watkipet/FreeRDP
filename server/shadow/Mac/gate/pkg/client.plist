@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<array>
+	<dict>
+		<key>RootRelativeBundlePath</key>
+		<string>Applications/FreeRDP.app</string>
+		<!-- otherwise the installer replaces any other copy it finds, for example in a build folder -->
+		<key>BundleIsRelocatable</key>
+		<false/>
+		<!-- the version is that of FreeRDP, not of the package: always install -->
+		<key>BundleIsVersionChecked</key>
+		<false/>
+		<key>BundleHasStrictIdentifier</key>
+		<true/>
+		<key>BundleOverwriteAction</key>
+		<string>upgrade</string>
+	</dict>
+</array>
+</plist>

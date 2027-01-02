@@ -1,12 +1,16 @@
 <!DOCTYPE html><html><head><meta charset="utf-8"><style>body{font:13px -apple-system,Helvetica,sans-serif}code{font:12px Menlo,monospace}li{margin:0 0 6px}</style></head><body>
-<h2>Remote desktop service @VERSION@</h2>
+<h2>Remote desktop @VERSION@</h2>
+<p>This has two parts. You can choose them in a later step.</p>
+<h3>FreeRDP</h3>
+<p>Connects from this Mac to other computers, and shows single Windows programs in windows of their own. On a Mac in a domain it signs you in with the account you are logged in with, if the other computer allows it. It goes to Applications.</p>
+<h3>Remote desktop service</h3>
 <p>People can connect to this Mac from Windows with Remote Desktop Connection and their domain account. Each person gets their own desktop, and nobody needs to be an administrator.</p>
-<p><b>Installing it on this Mac:</b></p>
+<p><b>Installing the service on this Mac:</b></p>
 <ul>
 <li>adds the programs to <code>/usr/local/rdp-gate</code>, three launchd jobs, the hidden account <code>_rdpgate</code> and the group <code>rdp-users</code>;</li>
 <li>opens ports 3389 and 3390;</li>
 <li>has macOS register the service name <code>TERMSRV</code> on this Mac's computer account in Active Directory;</li>
 <li>keeps the Mac from going to sleep by itself. The display may still sleep.</li>
 </ul>
-<p><b>Updating:</b> people who are connected are disconnected. Their desktops and programs stay open, and they can connect again. The people who may connect and the permissions stay as they are.</p>
+<p><b>Updating the service:</b> people who are connected are disconnected. Their desktops and programs stay open, and they can connect again. The people who may connect and the permissions stay as they are.</p>
 </body></html>

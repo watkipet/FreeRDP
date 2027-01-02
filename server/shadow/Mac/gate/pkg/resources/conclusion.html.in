@@ -1,6 +1,7 @@
 <!DOCTYPE html><html><head><meta charset="utf-8"><style>body{font:13px -apple-system,Helvetica,sans-serif}code{font:12px Menlo,monospace}li{margin:0 0 6px}</style></head><body>
-<h2>Before people can connect</h2>
-<p>After an update you can skip this. On a new Mac, an administrator does these once:</p>
+<p><b>FreeRDP</b> is in Applications. To remove it, move it to the Trash.</p>
+<h2>Before people can connect to this Mac</h2>
+<p>Skip this after an update, or if you did not install the service. On a new Mac, an administrator does these once:</p>
 <ol>
 <li><b>Allow the program.</b> In System Settings &gt; Privacy &amp; Security, add <code>/usr/local/rdp-gate/bin/rdp-session</code> to both <b>Screen &amp; System Audio Recording</b> and <b>Accessibility</b>. Click +, then press Command-Shift-G to type the path.</li>
 <li><b>Switch on Screen Sharing</b> in System Settings &gt; General &gt; Sharing. The service uses it to open a desktop for someone who isn't logged in.</li>

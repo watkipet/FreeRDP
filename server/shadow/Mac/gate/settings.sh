@@ -7,7 +7,7 @@ REALM=$(printf %s "$DOMAIN" | tr a-z A-Z)
 # where the package puts the service. It is compiled into the programs, which look for optional files there: only root
 # may be able to write to it. The build only stages its files in FREERDP_INSTALL, which has to end in PREFIX.
 PREFIX=/usr/local/rdp-gate
-: "${FREERDP_INSTALL:=$WORK/stage$PREFIX}" "${FREERDP_BUILD:=$WORK/build}" "${DEPS:=$WORK/deps}"
+: "${FREERDP_INSTALL:=$WORK/stage$PREFIX}" "${FREERDP_BUILD:=$WORK/build}" "${DEPS:=$WORK/deps}" "${CLIENT_BUILD:=$WORK/build-client}"
 : "${KRB5:=$WORK/deps-krb5}" "${KRB5_BUILD:=$WORK/build-krb5}" "${SIGNING:=$WORK/signing}" "${LICENSES:=$WORK/licenses}"
 : "${FREERDP_SRC:=$(cd ../../../..; pwd)}"
 # fill FILE.in > FILE

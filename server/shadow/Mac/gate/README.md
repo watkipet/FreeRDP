@@ -14,11 +14,14 @@ around FreeRDP's shadow server for macOS.
 
 The comment at the top of each source file says how it works and what it trusts.
 
+The package also contains `FreeRDP.app`, the client ([client/macOS](../../../../client/macOS/README.md)). Whoever
+installs it chooses one of the two or both. Only the service needs a Mac in a domain.
+
 ## Needs
 
 - To run: an Intel Mac with macOS 15 or later, joined to the domain, with Screen Sharing switched on. A
   session can only be created while somebody is logged in at the Mac; the screen may be locked.
-- To build: Xcode's command line tools, CMake, Ninja, pkg-config, and these static libraries for macOS 15:
+- To build: Xcode with Swift 6, CMake, Ninja, pkg-config, and these static libraries for macOS 15:
   - OpenSSL 3.6 (`no-shared --prefix=/usr/local/rdp-gate --openssldir=/usr/local/rdp-gate/ssl`) and Opus 1.6, in `DEPS`;
   - MIT Kerberos 1.22 in `KRB5`, configured with `--prefix=/usr/local/rdp-gate --enable-static --disable-shared --without-system-verto
     --without-tls-impl --with-crypto-impl=builtin --disable-pkinit --disable-nls --sysconfdir=/usr/local/rdp-gate/etc`
@@ -33,12 +36,16 @@ The comment at the top of each source file says how it works and what it trusts.
 ```sh
 cp site.conf.example site.conf      # then set DOMAIN; git ignores site.conf
 ./build-server.sh                   # FreeRDP, from this source tree
+./build-client.sh                   # FreeRDP.app, from this source tree
 ./pkg/build-pkg.sh 1.0.0            # pkg/dist/rdp-gate-1.0.0.pkg
 sudo installer -pkg pkg/dist/rdp-gate-1.0.0.pkg -target /
 sudo /usr/local/rdp-gate/check.sh   # says what is still to do
 ```
 
-Then, once on each Mac: allow `/usr/local/rdp-gate/bin/rdp-session` under Screen & System Audio Recording and
+To install only one of them without the Installer window, write the choices to a file with
+`installer -showChoicesXML -pkg ...`, change them and pass the file to `installer -applyChoiceChangesXML`.
+
+Then, once on each Mac with the service: allow `/usr/local/rdp-gate/bin/rdp-session` under Screen & System Audio Recording and
 under Accessibility, and add people with `sudo dseditgroup -o edit -a NAME -t user rdp-users`. The package has
 macOS register the service name `TERMSRV` on the Mac's computer account in Active Directory.
 

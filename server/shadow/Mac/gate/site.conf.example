@@ -8,6 +8,7 @@ DOMAIN=example.com
 #WORK=$HOME/rdp-gate-build               # everything below is in here
 #FREERDP_INSTALL=$WORK/stage/usr/local/rdp-gate   # the server, built from this source tree
 #FREERDP_BUILD=$WORK/build
+#CLIENT_BUILD=$WORK/build-client        # FreeRDP.app, the client
 #DEPS=$WORK/deps                         # static OpenSSL and Opus
 #KRB5=$WORK/deps-krb5                    # static MIT Kerberos
 #KRB5_BUILD=$WORK/build-krb5             # FreeRDP's base library with that Kerberos

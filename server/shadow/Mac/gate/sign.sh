@@ -5,9 +5,10 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")"; . ./settings.sh; cd "$OLDPWD"
 D=$SIGNING; K=$D/freerdp-signing.keychain-db; PW=$D/keychain-password; CN="FreeRDP local signing"
-# usage: sign.sh [FILE IDENTIFIER]     leaves IDENTIFIER.csreq and IDENTIFIER.txt in signing/
+# usage: sign.sh [FILE IDENTIFIER [ENTITLEMENTS]]     leaves IDENTIFIER.csreq and IDENTIFIER.txt in signing/
 B=${1:-$FREERDP_INSTALL/bin/freerdp-shadow-cli}; ID=${2:-local.freerdp.shadow-4k}
 B=$(cd "$(dirname "$B")"; pwd)/$(basename "$B")
+E=ent.plist; [ -z "${3:-}" ] || E=$(cd "$(dirname "$3")"; pwd)/$(basename "$3")
 mkdir -p "$D"; cd "$D"
 if [ ! -f "$K" ]; then
   /usr/bin/openssl rand -hex 24 > "$PW"; P=$(cat "$PW")
@@ -27,6 +28,6 @@ trap 'security list-keychains -d user -s "${OLD[@]}"; security lock-keychain "$K
 security list-keychains -d user -s "${OLD[@]}" "$K"
 # hardened runtime: no DYLD_INSERT_LIBRARIES. Our own libraries have no Apple team, so they need the entitlement.
 printf '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>com.apple.security.cs.disable-library-validation</key><true/></dict></plist>' > ent.plist
-codesign -f -s "$H" --keychain "$K" -o runtime --entitlements ent.plist -i "$ID" "$B"
+codesign -f -s "$H" --keychain "$K" -o runtime --entitlements "$E" -i "$ID" "$B"
 codesign --verify --strict -v "$B"; codesign -d -r- "$B" 2>/dev/null | sed 's/^designated => //' > "$ID.txt"
 csreq -r "$ID.txt" -b "$ID.csreq"; cat "$ID.txt"; echo "csreq $(wc -c < $ID.csreq) bytes"
